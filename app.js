@@ -601,19 +601,19 @@
         const isCh = leg.isChain;
         const tip = `${isCh ? 'Daisy-chained leg' : 'Direct drop'} from ${leg.from || 'Switchboard'} (${segM}m · Plan!M)`;
         connectorHtml = `
-          <div class="shrink-0 flex flex-col items-center pt-1.5 min-w-[74px]" title="${escAttr(tip)}">
-            ${fromLbl ? `<div class="text-[9px] font-mono ${isCh ? 'text-emerald-400' : 'text-[var(--muted)]'} mb-0.5 max-w-[88px] truncate">from ${esc(fromLbl)}</div>` : ''}
+          <div class="shrink-0 flex flex-col items-center pt-1.5 min-w-[78px]" title="${escAttr(tip)}">
+            ${fromLbl ? `<div class="text-[9px] font-mono ${isCh ? 'text-[var(--inv)] font-medium' : 'text-[var(--muted)]'} mb-0.5 max-w-[120px] truncate whitespace-nowrap">from ${esc(fromLbl)}</div>` : ''}
             <div class="flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border ${isCh ? 'border-emerald-500/50 bg-emerald-500/5' : 'border-[var(--border)] bg-[var(--surface)]'}">
-              ${isCh ? `<span class="text-[10px] font-mono text-emerald-400 font-semibold">+</span>` : ''}
+              ${isCh ? `<span class="text-[10px] font-mono text-[var(--inv)] font-semibold">+</span>` : ''}
               <input type="number" step="0.1" min="0" value="${segM}" data-rbox-pts="${escAttr(leg.pts.map(x => x.pointName).join(','))}"
                 class="rbox-dist-inp w-10 font-mono tnum text-center bg-transparent font-semibold text-[11px] outline-none" title="${escAttr(tip)}" />
               <span class="text-[10px] font-mono text-[var(--muted)]">m</span>
             </div>
             <div class="flex items-center w-16 my-0.5">
               <div class="flex-1 border-t-2 border-dashed ${isCh ? 'border-emerald-500/70' : 'border-[var(--muted)]/60'}"></div>
-              <div class="${isCh ? 'text-emerald-400' : 'text-[var(--muted)]'} text-[10px] leading-none">▸</div>
+              <div class="${isCh ? 'text-[var(--inv)]' : 'text-[var(--muted)]'} text-[10px] leading-none">▸</div>
             </div>
-            <span class="text-[9px] font-mono ${isCh ? 'text-emerald-400' : 'text-[var(--muted)]'}">${isCh ? 'Chain · Plan!M' : 'Direct · Plan!M'}</span>
+            <span class="text-[9px] font-mono ${isCh ? 'text-[var(--inv)] font-medium' : 'text-[var(--muted)]'}">${isCh ? 'Chain · Plan!M' : 'Direct · Plan!M'}</span>
           </div>
         `;
       } else {
@@ -631,9 +631,9 @@
               <div class="flex items-center gap-1 px-1.5 py-0.5 rounded-md border ${isCh ? 'border-emerald-500/50 bg-emerald-500/5' : 'border-[var(--border)] bg-[var(--surface)]'}">
                 <span class="w-1.5 h-1.5 rounded-full ${dot} shrink-0"></span>
                 <span class="text-[10px] font-mono text-[var(--muted)] whitespace-nowrap">${esc(ways.join('/') || 'Leg')}</span>
-                <span class="text-[10px] font-mono ${isCh ? 'text-emerald-400' : 'text-[var(--muted)]'} whitespace-nowrap">← ${esc(fromLbl || 'SB')}</span>
+                <span class="text-[10px] font-mono ${isCh ? 'text-[var(--inv)] font-medium' : 'text-[var(--muted)]'} whitespace-nowrap">← ${esc(fromLbl || 'SB')}</span>
                 <div class="flex items-center border-l border-[var(--border)]/70 pl-1 ml-0.5">
-                  ${isCh ? `<span class="text-[10px] font-mono text-emerald-400 font-semibold">+</span>` : ''}
+                  ${isCh ? `<span class="text-[10px] font-mono text-[var(--inv)] font-semibold">+</span>` : ''}
                   <input type="number" step="0.1" min="0" value="${segM}" data-rbox-pts="${escAttr(leg.pts.map(x => x.pointName).join(','))}"
                     class="rbox-dist-inp w-9 font-mono tnum text-center bg-transparent font-semibold text-[11px] outline-none" />
                   <span class="text-[10px] font-mono text-[var(--muted)]">m</span>
@@ -641,7 +641,7 @@
               </div>
               <div class="flex items-center w-4 shrink-0">
                 <div class="flex-1 border-t-2 border-dashed ${isCh ? 'border-emerald-500/70' : 'border-[var(--muted)]/60'}"></div>
-                <div class="${isCh ? 'text-emerald-400' : 'text-[var(--muted)]'} text-[10px] leading-none">▸</div>
+                <div class="${isCh ? 'text-[var(--inv)]' : 'text-[var(--muted)]'} text-[10px] leading-none">▸</div>
               </div>
             </div>
           `;
@@ -649,7 +649,7 @@
         connectorHtml = `
           <div class="shrink-0 flex flex-col items-end gap-1 pt-2">
             ${pillsHtml}
-            <span class="text-[9px] font-mono text-emerald-400/90 pr-4">Split legs · Plan!M</span>
+            <span class="text-[9px] font-mono text-[var(--inv)] font-medium pr-4">Split legs · Plan!M</span>
           </div>
         `;
       }
