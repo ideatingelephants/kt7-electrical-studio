@@ -467,9 +467,66 @@
     updateRoutesContent();
   }
 
+  function shortPlaceLabel(name, area) {
+    if (!name) return '';
+    if (area && name.startsWith(area + '_')) return name.slice(area.length + 1);
+    return name;
+  }
+
+  function inferPointFeedSource(pt, activePlaces, fallbackSb = '') {
+    if (!pt) return { from: fallbackSb, isChain: false };
+    // Plan!J set -> switch sits on Switchboard (Plan!B) and drops directly to Remote Box (Plan!J)
+    if (pt.remoteBox) return { from: pt.board, isChain: false };
+
+    const boxPl = activePlaces.find(p => p.name === pt.board);
+    const boxArea = boxPl?.area || '';
+    const notes = String(pt.notes || '');
+
+    const resolveToken = (tok) => {
+      if (!tok) return null;
+      const low = tok.toLowerCase();
+      const others = activePlaces.filter(p => p.name !== pt.board);
+      // 1. Exact full name match
+      let hit = others.find(p => p.name.toLowerCase() === low);
+      if (hit) return hit;
+      // 2. Same-area suffix or stripped-area label match (e.g. "BuffetRight" -> "DLR_BuffetRight", "W1" -> "DLR_W1")
+      if (boxArea) {
+        hit = others.find(p => p.area === boxArea && (
+          String(p.suffix || '').toLowerCase() === low ||
+          shortPlaceLabel(p.name, boxArea).toLowerCase() === low
+        ));
+        if (hit) return hit;
+      }
+      // 3. Unique suffix match anywhere
+      const sufHits = others.filter(p => String(p.suffix || '').toLowerCase() === low);
+      if (sufHits.length === 1) return sufHits[0];
+      return null;
+    };
+
+    // Prefer explicit structured feed clauses first ("Daisy-chained +Xm from <Box>" / "Direct drop Xm from <Box>")
+    const explicitRe = /(?:Daisy-chained\s+(?:\+[0-9.]+\s*m\s+)?from|Direct\s+drop\s+(?:[0-9.]+\s*m\s+)?from)\s+([A-Za-z0-9_]+)/gi;
+    let match, bestPlace = null;
+    while ((match = explicitRe.exec(notes)) !== null) {
+      const pl = resolveToken(match[1]);
+      if (pl) bestPlace = pl;
+    }
+    if (!bestPlace) {
+      const genericRe = /\bfrom\s+([A-Za-z0-9_]+)/gi;
+      while ((match = genericRe.exec(notes)) !== null) {
+        const pl = resolveToken(match[1]);
+        if (pl) bestPlace = pl;
+      }
+    }
+    if (bestPlace) {
+      return { from: bestPlace.name, isChain: bestPlace.kind === 'Remote Socket Box' };
+    }
+    return { from: fallbackSb || '', isChain: false };
+  }
+
   function renderActiveRouteDetail(group, allGroups, filtered, activeIdx) {
     const st = UI.data.state;
     const der = UI.data.derived;
+    const activePlaces = st.places.filter(p => p.status !== 'Removed');
     const sameDbOthers = allGroups.filter(g => g.originDb === group.originDb && g.key !== group.key);
     const fillPct = Math.min(100, group.fillPct);
     const fillColor = group.fillPct > 40 ? 'var(--err)' : group.fillPct > 32 ? 'var(--warn)' : 'var(--inv)';
@@ -497,8 +554,8 @@
       });
     });
 
-    // Collect ALL unswitched Remote Socket Boxes touched by circuits in this route (Bug #2 fix!)
-    // (Points whose Plan!B is a Remote Socket Box, e.g. DLR_BuffetBack, DLR_BuffetLeft, DLR_W1_2, DLR_W2!)
+    // Collect ALL unswitched Remote Socket Boxes touched by circuits in this route
+    // (Points whose Plan!B is a Remote Socket Box, e.g. DLR_BuffetBack, DLR_BuffetLeft, DLR_W1_2, DLR_W2)
     const directRemBoxPts = new Map(); // boxName -> [pt, ...]
     st.plan.forEach(p => {
       if (p.status === 'Removed' || !cids.has(p.circuitId)) return;
@@ -520,25 +577,87 @@
     // Track which direct unswitched remote boxes have already been attached to a switchboard
     const attachedDirectRemBoxes = new Set();
 
-    const renderRemoteBoxCard = (rbox, rpts, isUnswitchedChain = false) => {
+    const renderRemoteBoxNode = (rbox, rpts, feedByPt, sbArea) => {
       const rpd = der.placesDerived[rbox];
-      const segM = round2((rpts[0]?.distMm || 0) / 1000);
       const rBadge = seriesShortBadge(rpd?.activeSeries);
-      return `
-        <div class="flex items-start gap-1.5">
-          <div class="shrink-0 flex flex-col items-center pt-3">
-            <div class="flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border border-[var(--border)] bg-[var(--surface)]">
-              <input type="number" step="0.1" min="0" value="${segM}" data-rbox-pts="${escAttr(rpts.map(x => x.pointName).join(','))}"
-                class="rbox-dist-inp w-10 font-mono tnum text-center bg-transparent font-semibold text-[11px] outline-none" title="Shared drop wire run (Plan!M)" />
+
+      // Group points into distinct upstream legs by (from, isChain, distMm)
+      const legsMap = new Map();
+      rpts.forEach(rp => {
+        const f = feedByPt.get(rp.pointName) || { from: '', isChain: false };
+        const dMm = rp.distMm ?? 0;
+        const key = `${f.from}|${f.isChain ? 1 : 0}|${dMm}`;
+        if (!legsMap.has(key)) legsMap.set(key, { from: f.from, isChain: f.isChain, distMm: dMm, pts: [] });
+        legsMap.get(key).pts.push(rp);
+      });
+      const legs = Array.from(legsMap.values());
+      const hasMultiLegs = legs.length > 1;
+
+      let connectorHtml = '';
+      if (!hasMultiLegs) {
+        const leg = legs[0] || { from: '', isChain: false, distMm: 0, pts: rpts };
+        const segM = round2((leg.distMm || 0) / 1000);
+        const fromLbl = shortPlaceLabel(leg.from, sbArea);
+        const isCh = leg.isChain;
+        const tip = `${isCh ? 'Daisy-chained leg' : 'Direct drop'} from ${leg.from || 'Switchboard'} (${segM}m · Plan!M)`;
+        connectorHtml = `
+          <div class="shrink-0 flex flex-col items-center pt-1.5 min-w-[74px]" title="${escAttr(tip)}">
+            ${fromLbl ? `<div class="text-[9px] font-mono ${isCh ? 'text-emerald-400' : 'text-[var(--muted)]'} mb-0.5 max-w-[88px] truncate">from ${esc(fromLbl)}</div>` : ''}
+            <div class="flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border ${isCh ? 'border-emerald-500/50 bg-emerald-500/5' : 'border-[var(--border)] bg-[var(--surface)]'}">
+              ${isCh ? `<span class="text-[10px] font-mono text-emerald-400 font-semibold">+</span>` : ''}
+              <input type="number" step="0.1" min="0" value="${segM}" data-rbox-pts="${escAttr(leg.pts.map(x => x.pointName).join(','))}"
+                class="rbox-dist-inp w-10 font-mono tnum text-center bg-transparent font-semibold text-[11px] outline-none" title="${escAttr(tip)}" />
               <span class="text-[10px] font-mono text-[var(--muted)]">m</span>
             </div>
-            <div class="flex items-center w-14 my-0.5">
-              <div class="flex-1 border-t-2 border-dashed ${isUnswitchedChain ? 'border-emerald-500/60' : 'border-[var(--muted)]/60'}"></div>
-              <div class="${isUnswitchedChain ? 'text-emerald-400' : 'text-[var(--muted)]'} text-[10px] leading-none">▸</div>
+            <div class="flex items-center w-16 my-0.5">
+              <div class="flex-1 border-t-2 border-dashed ${isCh ? 'border-emerald-500/70' : 'border-[var(--muted)]/60'}"></div>
+              <div class="${isCh ? 'text-emerald-400' : 'text-[var(--muted)]'} text-[10px] leading-none">▸</div>
             </div>
-            <span class="text-[9px] font-mono text-[var(--muted)]">${isUnswitchedChain ? 'Unsw·Plan!M' : 'Plan!M'}</span>
+            <span class="text-[9px] font-mono ${isCh ? 'text-emerald-400' : 'text-[var(--muted)]'}">${isCh ? 'Chain · Plan!M' : 'Direct · Plan!M'}</span>
           </div>
-          <div class="w-56 rounded-xl border border-dashed border-[var(--border)] bg-[var(--surface2)]/70 p-2 space-y-1">
+        `;
+      } else {
+        // Multi-leg connector: each distinct (upstream, distance) gets its own independent editable leg pill!
+        const pillsHtml = legs.map(leg => {
+          const segM = round2((leg.distMm || 0) / 1000);
+          const fromLbl = shortPlaceLabel(leg.from, sbArea);
+          const isCh = leg.isChain;
+          const ways = [...new Set(leg.pts.map(p => st.circuits.find(c => c.id === p.circuitId)?.way).filter(Boolean))];
+          const firstCd = der.circuitsDerived[leg.pts[0]?.circuitId];
+          const dot = firstCd?.supplyBucket === 'Inverter' ? 'bg-emerald-400' : 'bg-blue-400';
+          const tip = `${ways.join('/')} · ${isCh ? 'Daisy-chained' : 'Direct drop'} from ${leg.from || 'Switchboard'} (${segM}m · Plan!M) — edits only ${leg.pts.map(x => x.pointName).join(', ')}`;
+          return `
+            <div class="flex items-center gap-1" title="${escAttr(tip)}">
+              <div class="flex items-center gap-1 px-1.5 py-0.5 rounded-md border ${isCh ? 'border-emerald-500/50 bg-emerald-500/5' : 'border-[var(--border)] bg-[var(--surface)]'}">
+                <span class="w-1.5 h-1.5 rounded-full ${dot} shrink-0"></span>
+                <span class="text-[10px] font-mono text-[var(--muted)] whitespace-nowrap">${esc(ways.join('/') || 'Leg')}</span>
+                <span class="text-[10px] font-mono ${isCh ? 'text-emerald-400' : 'text-[var(--muted)]'} whitespace-nowrap">← ${esc(fromLbl || 'SB')}</span>
+                <div class="flex items-center border-l border-[var(--border)]/70 pl-1 ml-0.5">
+                  ${isCh ? `<span class="text-[10px] font-mono text-emerald-400 font-semibold">+</span>` : ''}
+                  <input type="number" step="0.1" min="0" value="${segM}" data-rbox-pts="${escAttr(leg.pts.map(x => x.pointName).join(','))}"
+                    class="rbox-dist-inp w-9 font-mono tnum text-center bg-transparent font-semibold text-[11px] outline-none" />
+                  <span class="text-[10px] font-mono text-[var(--muted)]">m</span>
+                </div>
+              </div>
+              <div class="flex items-center w-4 shrink-0">
+                <div class="flex-1 border-t-2 border-dashed ${isCh ? 'border-emerald-500/70' : 'border-[var(--muted)]/60'}"></div>
+                <div class="${isCh ? 'text-emerald-400' : 'text-[var(--muted)]'} text-[10px] leading-none">▸</div>
+              </div>
+            </div>
+          `;
+        }).join('');
+        connectorHtml = `
+          <div class="shrink-0 flex flex-col items-end gap-1 pt-2">
+            ${pillsHtml}
+            <span class="text-[9px] font-mono text-emerald-400/90 pr-4">Split legs · Plan!M</span>
+          </div>
+        `;
+      }
+
+      return `
+        <div class="flex items-start gap-1.5 shrink-0">
+          ${connectorHtml}
+          <div class="w-56 shrink-0 rounded-xl border border-dashed border-[var(--border)] bg-[var(--surface2)]/70 p-2 space-y-1">
             <div class="flex items-center justify-between gap-1">
               <button data-jump-plate="${escAttr(rbox)}" class="jump-plate-btn font-mono font-semibold text-xs truncate hover:text-blue-400 cursor-pointer text-left" title="Open ${rbox} in Plate Slot Designer">${esc(rbox)}</button>
               <div class="flex items-center gap-1 shrink-0">
@@ -550,14 +669,20 @@
               ${rpts.map(rp => {
                 const rpc = der.planCalc[rp.pointName];
                 const rcd = der.circuitsDerived[rp.circuitId];
+                const rckt = st.circuits.find(c => c.id === rp.circuitId);
+                const f = feedByPt.get(rp.pointName);
                 const dot = rcd?.supplyBucket === 'Inverter' ? 'bg-emerald-400' : 'bg-blue-400';
+                const rowTip = `${rp.pointName} · ${rp.preset} · ${rckt?.way || ''}${f?.from ? ` · ${f.isChain ? 'Chain' : 'Direct'} from ${f.from} (${round2((rp.distMm || 0) / 1000)}m)` : ''}`;
                 return `
                   <div class="flex items-center justify-between gap-1 text-xs">
-                    <button data-edit-pt="${escAttr(rp.pointName)}" class="open-editpt-btn flex items-center gap-1.5 min-w-0 text-left hover:text-blue-400 cursor-pointer" title="${escAttr(rp.pointName + ' · ' + rp.preset)}">
+                    <button data-edit-pt="${escAttr(rp.pointName)}" class="open-editpt-btn flex items-center gap-1.5 min-w-0 text-left hover:text-blue-400 cursor-pointer" title="${escAttr(rowTip)}">
                       <span class="w-1.5 h-1.5 rounded-full ${dot} shrink-0"></span>
                       <span class="truncate">${esc(rp.equipment || rp.spotLabel || rp.preset)}</span>
                     </button>
-                    <span class="font-mono tnum text-[11px] text-[var(--muted)] shrink-0">${rpc.totalWatts}W</span>
+                    <div class="flex items-center gap-1 shrink-0 font-mono tnum text-[11px] text-[var(--muted)]">
+                      ${hasMultiLegs && rckt?.way ? `<span class="text-[9px] opacity-75">${esc(rckt.way)}</span>` : ''}
+                      <span>${rpc.totalWatts}W</span>
+                    </div>
                   </div>
                 `;
               }).join('')}
@@ -567,9 +692,75 @@
       `;
     };
 
+    const renderRemoteForest = (boxPtsMap, fallbackSb, sbArea) => {
+      if (!boxPtsMap.size) return '';
+      const feedByPt = new Map();
+      for (const [, rpts] of boxPtsMap.entries()) {
+        rpts.forEach(rp => feedByPt.set(rp.pointName, inferPointFeedSource(rp, activePlaces, fallbackSb)));
+      }
+      // Compute upstream remote boxes within this SB's remote forest
+      const upstreamMap = new Map();
+      for (const [rbox, rpts] of boxPtsMap.entries()) {
+        const ups = [...new Set(
+          rpts.map(p => feedByPt.get(p.pointName))
+            .filter(f => f && f.isChain && boxPtsMap.has(f.from) && f.from !== rbox)
+            .map(f => f.from)
+        )];
+        upstreamMap.set(rbox, ups);
+      }
+      // Cycle-safe depth for each box so multi-source boxes attach visually after their deepest upstream node
+      const depthMemo = new Map();
+      const getDepth = (box, visiting = new Set()) => {
+        if (depthMemo.has(box)) return depthMemo.get(box);
+        if (visiting.has(box)) return 1;
+        visiting.add(box);
+        const ups = upstreamMap.get(box) || [];
+        const d = ups.length ? 1 + Math.max(...ups.map(u => getDepth(u, visiting))) : 1;
+        visiting.delete(box);
+        depthMemo.set(box, d);
+        return d;
+      };
+      for (const rbox of boxPtsMap.keys()) getDepth(rbox);
+
+      const childrenMap = new Map();
+      const roots = [];
+      for (const rbox of boxPtsMap.keys()) {
+        const ups = upstreamMap.get(rbox) || [];
+        if (!ups.length) {
+          roots.push(rbox);
+        } else {
+          const parent = ups.reduce((best, u) => (getDepth(u) > getDepth(best) ? u : best), ups[0]);
+          if (!childrenMap.has(parent)) childrenMap.set(parent, []);
+          childrenMap.get(parent).push(rbox);
+        }
+      }
+
+      const rendered = new Set();
+      const renderBranch = (rbox) => {
+        if (rendered.has(rbox)) return '';
+        rendered.add(rbox);
+        const rpts = boxPtsMap.get(rbox) || [];
+        const kids = (childrenMap.get(rbox) || []).filter(k => !rendered.has(k));
+        return `
+          <div class="flex items-start gap-2">
+            ${renderRemoteBoxNode(rbox, rpts, feedByPt, sbArea)}
+            ${kids.length ? `<div class="flex flex-col gap-2">${kids.map(k => renderBranch(k)).join('')}</div>` : ''}
+          </div>
+        `;
+      };
+
+      let html = roots.map(r => renderBranch(r)).join('');
+      // Cycle fallback: render any unvisited boxes at root level
+      for (const rbox of boxPtsMap.keys()) {
+        if (!rendered.has(rbox)) html += renderBranch(rbox);
+      }
+      return html;
+    };
+
     const boardCardsHtml = sbNames.map((bn, idx) => {
       const pl = st.places.find(p => p.name === bn);
       const pd = der.placesDerived[bn];
+      const sbArea = pl?.area || '';
       const incoming = Array.from(hopEdges.values()).find(e => e.to === bn);
       const hopLenM = incoming ? incoming.lenM : round2((group.circuits.find(c => c.endBoard === bn)?.estTrunkMm || 5000) / 1000);
       const hopFrom = incoming ? incoming.from : group.originDb;
@@ -581,16 +772,16 @@
       const otherRoutePoints = allSbPoints.filter(p => !cids.has(p.circuitId));
 
       const localPoints = routeSbPoints.filter(p => !der.planCalc[p.pointName]?.isRemoteBox);
-      const remMap = new Map();
+      const sbRemBoxes = new Map();
       routeSbPoints.forEach(p => {
         const pc = der.planCalc[p.pointName];
         if (pc?.isRemoteBox) {
-          if (!remMap.has(pc.resolvedSockBox)) remMap.set(pc.resolvedSockBox, []);
-          remMap.get(pc.resolvedSockBox).push(p);
+          if (!sbRemBoxes.has(pc.resolvedSockBox)) sbRemBoxes.set(pc.resolvedSockBox, []);
+          sbRemBoxes.get(pc.resolvedSockBox).push(p);
         }
       });
       // Merge any unswitched points residing directly in a switched remote box (e.g. DLR_W1_2 on DLR_W1!)
-      for (const [rbox, rpts] of remMap.entries()) {
+      for (const [rbox, rpts] of sbRemBoxes.entries()) {
         if (directRemBoxPts.has(rbox)) {
           directRemBoxPts.get(rbox).forEach(up => {
             if (!rpts.some(x => x.pointName === up.pointName)) rpts.push(up);
@@ -598,17 +789,25 @@
           attachedDirectRemBoxes.add(rbox);
         }
       }
-      // Attach unswitched remote boxes whose circuit has endBoard == bn (or on last SB as fallback)
-      const unswitchedForThisSb = [];
-      for (const [rbox, rpts] of directRemBoxPts.entries()) {
-        if (attachedDirectRemBoxes.has(rbox)) continue;
-        const matchHere = rpts.some(up => {
-          const c = st.circuits.find(x => x.id === up.circuitId);
-          return c && c.endBoard === bn;
-        }) || idx === sbNames.length - 1;
-        if (matchHere) {
-          unswitchedForThisSb.push([rbox, rpts]);
-          attachedDirectRemBoxes.add(rbox);
+      // Iteratively attach unswitched remote boxes chaining off this SB or any box already in sbRemBoxes
+      let addedAny = true;
+      while (addedAny) {
+        addedAny = false;
+        for (const [rbox, rpts] of directRemBoxPts.entries()) {
+          if (attachedDirectRemBoxes.has(rbox)) continue;
+          const feedsIntoHere = rpts.some(up => {
+            const f = inferPointFeedSource(up, activePlaces, '');
+            return f.from === bn || sbRemBoxes.has(f.from);
+          });
+          const endBoardHere = rpts.some(up => {
+            const c = st.circuits.find(x => x.id === up.circuitId);
+            return c && c.endBoard === bn;
+          });
+          if (feedsIntoHere || endBoardHere || idx === sbNames.length - 1) {
+            sbRemBoxes.set(rbox, [...rpts]);
+            attachedDirectRemBoxes.add(rbox);
+            addedAny = true;
+          }
         }
       }
 
@@ -715,11 +914,10 @@
             </div>
           </div>
 
-          <!-- Branching Remote Socket Boxes (Switched + Unswitched) & Controls -->
-          ${(remMap.size > 0 || unswitchedForThisSb.length > 0 || sbControls.length > 0) ? `
+          <!-- Branching Remote Socket Boxes (Direct + Horizontal Daisy-Chains) & Controls -->
+          ${(sbRemBoxes.size > 0 || sbControls.length > 0) ? `
             <div class="flex flex-col gap-2">
-              ${Array.from(remMap.entries()).map(([rbox, rpts]) => renderRemoteBoxCard(rbox, rpts, false)).join('')}
-              ${unswitchedForThisSb.map(([rbox, rpts]) => renderRemoteBoxCard(rbox, rpts, true)).join('')}
+              ${renderRemoteForest(sbRemBoxes, bn, sbArea)}
               ${sbControls.map(ct => `
                 <div class="flex items-start gap-1.5">
                   <div class="shrink-0 flex flex-col items-center pt-3">
@@ -747,10 +945,11 @@
     }).join('');
 
     // Fallback: if a route had NO switchboards (rare, only unswitched remote boxes)
-    const orphanRemHtml = Array.from(directRemBoxPts.entries())
-      .filter(([rbox]) => !attachedDirectRemBoxes.has(rbox))
-      .map(([rbox, rpts]) => renderRemoteBoxCard(rbox, rpts, true))
-      .join('');
+    const orphanMap = new Map(
+      Array.from(directRemBoxPts.entries()).filter(([rbox]) => !attachedDirectRemBoxes.has(rbox))
+    );
+    const orphanArea = orphanMap.size ? (st.places.find(p => p.name === Array.from(orphanMap.keys())[0])?.area || '') : '';
+    const orphanRemHtml = renderRemoteForest(orphanMap, group.originDb, orphanArea);
 
     const supplyClasses = Object.keys(st.lists.supplyClasses).filter(k => !k.includes('Feeder'));
 
@@ -2232,6 +2431,14 @@
               ${activeCkts.map(c => `<option value="${escAttr(c.id)}" ${c.id === pt.circuitId ? 'selected' : ''}>${esc(c.way)} · ${esc(c.id)}</option>`).join('')}
             </select>
           </label>
+
+          <div id="epFeedWrap" class="hidden sm:col-span-2 space-y-1 p-2.5 rounded-lg border border-emerald-500/30 bg-emerald-500/5">
+            <label class="block space-y-1">
+              <span class="text-[var(--muted)] font-medium">Feed Source — Direct vs. Daisy-Chain (<code class="font-mono">Plan!T</code>)</span>
+              <select id="epFeedFrom" class="inp w-full font-mono text-xs"></select>
+            </label>
+            <div class="text-[11px] text-[var(--muted)]">Defines where this remote socket's wire originates (direct drop from a Switchboard or daisy-chained from an earlier Remote Box).</div>
+          </div>
         </div>
 
         <!-- Backlog #3: Explicit Supply Flip with Reuse vs. Force New Dedicated Circuit -->
@@ -2286,6 +2493,33 @@
     const namePrev = document.getElementById('epNamePrev');
     const supSel = document.getElementById('epQuickSup');
     const reuseLbl = document.getElementById('epReuseLbl');
+    const feedWrap = document.getElementById('epFeedWrap');
+    const feedSel = document.getElementById('epFeedFrom');
+    const activePlacesAll = st.places.filter(p => p.status !== 'Removed');
+    const initFeed = inferPointFeedSource(pt, activePlacesAll, curCkt?.endBoard || '');
+    const initFeedVal = initFeed.from || '';
+
+    const refreshFeedSelector = () => {
+      const hostPl = activePlacesAll.find(p => p.name === bdSel.value);
+      const isRemHost = hostPl && hostPl.kind === 'Remote Socket Box' && !pt.remoteBox;
+      feedWrap.classList.toggle('hidden', !isRemHost);
+      if (!isRemHost) return;
+      const hostArea = hostPl.area || '';
+      const areaSbs = activePlacesAll.filter(p => p.kind === 'Switchboard' && (p.area === hostArea || p.name === curCkt?.endBoard || p.name === initFeedVal));
+      const areaRems = activePlacesAll.filter(p => p.kind === 'Remote Socket Box' && p.name !== hostPl.name && (p.area === hostArea || p.name === initFeedVal));
+      const prevVal = feedSel.value || initFeedVal;
+      feedSel.innerHTML = `
+        <optgroup label="Direct Drop from Switchboard">
+          ${areaSbs.map(s => `<option value="${escAttr(s.name)}" ${s.name === prevVal ? 'selected' : ''}>Direct from ${esc(s.name)} (SB)</option>`).join('')}
+        </optgroup>
+        ${areaRems.length ? `
+          <optgroup label="Daisy-Chain from Upstream Remote Box">
+            ${areaRems.map(r => `<option value="${escAttr(r.name)}" ${r.name === prevVal ? 'selected' : ''}>Daisy-chain from ${esc(r.name)}</option>`).join('')}
+          </optgroup>
+        ` : ''}
+      `;
+      if (prevVal && Array.from(feedSel.options).some(o => o.value === prevVal)) feedSel.value = prevVal;
+    };
 
     const refreshPointPreview = () => {
       const resName = calcPointName(bdSel.value, sufInp.value);
@@ -2302,8 +2536,9 @@
     };
     refreshPointPreview();
     refreshReuseHint();
+    refreshFeedSelector();
     sufInp.addEventListener('input', refreshPointPreview);
-    bdSel.addEventListener('change', refreshPointPreview);
+    bdSel.addEventListener('change', () => { refreshPointPreview(); refreshFeedSelector(); });
     supSel.addEventListener('change', refreshReuseHint);
 
     document.getElementById('mClose').onclick = document.getElementById('mCancel').onclick = closeModal;
@@ -2339,11 +2574,17 @@
         circuitId: document.getElementById('epCkt').value,
         wattsOverride: parseOptNum(document.getElementById('epWatts').value),
         wireSizeOverride: parseOptNum(document.getElementById('epWireSz').value),
-        notes: document.getElementById('epNotes').value,
       };
+      const notesVal = document.getElementById('epNotes').value;
+      if (notesVal !== (pt.notes || '')) patch.notes = notesVal;
       if (newSuf !== pt.suffix) patch.suffix = newSuf;
       if (distRaw !== initDistStr) {
         patch.distM = distRaw === '' ? null : Math.max(0, parseFloat(distRaw));
+      }
+      if (!feedWrap.classList.contains('hidden') && feedSel.value && feedSel.value !== initFeedVal) {
+        const chosenPl = activePlacesAll.find(p => p.name === feedSel.value);
+        patch.feedFrom = feedSel.value;
+        patch.isDaisyChain = chosenPl?.kind === 'Remote Socket Box';
       }
       await mutate('update_point', { pointName: pt.pointName, patch }, `Saved ${pt.pointName}`);
       closeModal();
@@ -2545,21 +2786,38 @@
             <option value="unsw">Unswitched at Remote Box</option>
           </select>
         </label>
+        <div id="rmFeedWrap" class="hidden sm:col-span-3 space-y-1 p-2.5 rounded-lg border border-emerald-500/30 bg-emerald-500/5">
+          <label class="block space-y-1">
+            <span class="text-[var(--muted)] font-medium">Feed From — Direct vs. Daisy-Chain (<code class="font-mono">Plan!T</code>)</span>
+            <select id="rmFeedFrom" class="inp w-full font-mono">
+              <option value="${escAttr(pt.board)}">Direct drop from ${esc(pt.board)} (Switchboard)</option>
+              ${existingBoxes.map(b => `<option value="${escAttr(b.name)}">Daisy-chain from ${esc(b.name)} (Remote Box)</option>`).join('')}
+            </select>
+          </label>
+          <div class="text-[11px] text-[var(--muted)]">Enter only the incremental leg distance above if daisy-chaining from an earlier remote box.</div>
+        </div>
       </div>
       <div class="px-4 py-3 border-t border-[var(--border)] flex justify-end gap-2 shrink-0">
         <button id="mCancel" class="btn text-xs">Cancel</button>
         <button id="rmApply" class="btn-primary text-xs">Make Remote</button>
       </div>
     `);
+    const rmSw = document.getElementById('rmSw');
+    const rmFeedWrap = document.getElementById('rmFeedWrap');
+    const syncRmFeedVis = () => rmFeedWrap.classList.toggle('hidden', rmSw.value !== 'unsw');
+    rmSw.addEventListener('change', syncRmFeedVis);
+    syncRmFeedVis();
     document.getElementById('rmExist')?.addEventListener('change', e => { if (e.target.value) document.getElementById('rmBox').value = e.target.value; });
     document.getElementById('mClose').onclick = document.getElementById('mCancel').onclick = closeModal;
     document.getElementById('rmApply').onclick = async () => {
       const distVal = parseOptNum(document.getElementById('rmDist').value);
+      const swAtSb = rmSw.value === 'sb';
       await mutate('make_socket_remote', {
         pointName,
         targetBoxName: document.getElementById('rmBox').value.trim(),
         distM: distVal === null ? 1.0 : Math.max(0, distVal),
-        switchAtSB: document.getElementById('rmSw').value === 'sb',
+        switchAtSB: swAtSb,
+        feedFrom: swAtSb ? '' : document.getElementById('rmFeedFrom').value,
       }, `Moved ${pointName} to remote box`);
       closeModal();
     };

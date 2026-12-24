@@ -1378,6 +1378,26 @@
     return pt;
   }
 
+  function _syncFeedNote(notes, feedFrom, distM = null, isChain = false) {
+    let txt = String(notes || '').trim();
+    if (feedFrom === null || feedFrom === undefined) {
+      if (distM !== null && distM !== undefined && txt) {
+        const dStr = String(roundN(distM, 2));
+        txt = txt.replace(/(Daisy-chained\s+\+)[0-9.]+(\s*m\s+from\s+)/i, `$1${dStr}$2`);
+        txt = txt.replace(/(Direct\s+drop\s+)[0-9.]+(\s*m\s+from\s+)/i, `$1${dStr}$2`);
+      }
+      return txt;
+    }
+    if (!feedFrom) return txt;
+    const dStr = (distM !== null && distM !== undefined) ? String(roundN(distM, 2)) : '';
+    const clause = isChain
+      ? `Daisy-chained ${dStr ? `+${dStr}m ` : ''}from ${feedFrom}`
+      : `Direct drop ${dStr ? `${dStr}m ` : ''}from ${feedFrom}`;
+    const pat = /(?:Daisy-chained\s+(?:\+[0-9.]+\s*m\s+)?from\s+[A-Za-z0-9_]+|Direct\s+drop\s+(?:[0-9.]+\s*m\s+)?from\s+[A-Za-z0-9_]+)/i;
+    if (pat.test(txt)) return txt.replace(pat, clause);
+    return txt ? `${txt} · ${clause}` : clause;
+  }
+
   function mutUpdatePoint(state, pointName, patch) {
     const pn = String(pointName || '').toLowerCase();
     const pt = state.plan.find(p => p.pointName.toLowerCase() === pn && p.status !== 'Removed') || state.plan.find(p => p.pointName.toLowerCase() === pn);
@@ -1406,6 +1426,13 @@
         }
       }
     }
+    const curDistM = pt.distMm != null ? roundN(pt.distMm / 1000, 2) : null;
+    if ('feedFrom' in patch) {
+      const ff = String(patch.feedFrom || '').trim();
+      pt.notes = _syncFeedNote(pt.notes, ff, curDistM, Boolean(patch.isDaisyChain));
+    } else if ('distM' in patch && !('notes' in patch)) {
+      pt.notes = _syncFeedNote(pt.notes, null, curDistM);
+    }
     if ('suffix' in patch || 'board' in patch) {
       const newPn = calcPointName(pt.board, pt.suffix);
       if (newPn.toLowerCase() !== oldPn.toLowerCase() && state.plan.some(x => x !== pt && x.pointName.toLowerCase() === newPn.toLowerCase() && x.status !== 'Removed')) {
@@ -1429,10 +1456,11 @@
     return pt;
   }
 
-  function mutMakeSocketRemote(state, pointName, targetBoxName, distM = 1.0, switchAtSb = true) {
+  function mutMakeSocketRemote(state, pointName, targetBoxName, distM = 1.0, switchAtSb = true, feedFrom = '') {
     const pt = state.plan.find(p => p.pointName.toLowerCase() === String(pointName || '').toLowerCase() && p.status !== 'Removed');
     if (!pt) throw new Error(`Active point '${pointName}' not found.`);
-    const sb = state.places.find(p => p.name === pt.board);
+    const origBoard = pt.board;
+    const sb = state.places.find(p => p.name === origBoard);
     const area = sb ? sb.area : pt.pointName.split('_')[0];
     const cleanBox = String(targetBoxName || '').trim().replace(/\s+/g, '_');
     if (!cleanBox) throw new Error('Target Remote Box name is required.');
@@ -1449,6 +1477,7 @@
       existing = mutAddBoard(state, area, boxSuffix, 'Remote Socket Box', `Remote socket box for ${pt.pointName}`, null);
     }
     const curPreset = pt.preset || 'Switched Socket 16A';
+    const dVal = roundN(Math.max(0, Number(distM) || 0), 2);
     if (switchAtSb) {
       let np = curPreset.startsWith('Remote ') ? curPreset : `Remote ${curPreset}`;
       if (!state.lists.presets[np]) {
@@ -1463,12 +1492,15 @@
       pt.preset = np;
       pt.board = existing.name;
       pt.remoteBox = '';
+      const ff = String(feedFrom || '').trim();
+      if (ff && ff !== origBoard && ff !== existing.name) pt.notes = _syncFeedNote(pt.notes, ff, dVal, true);
+      else if (origBoard) pt.notes = _syncFeedNote(pt.notes, origBoard, dVal, false);
       if (!String(pt.suffix || '').includes('_')) {
         pt.pointName = calcPointName(existing.name, pt.suffix);
         _cascadePointRename(state, oldPn, pt.pointName);
       }
     }
-    pt.distMm = Math.round(Math.max(0, Number(distM) || 0) * 1000);
+    pt.distMm = Math.round(dVal * 1000);
     return { point: pt, remoteBox: existing };
   }
 
@@ -1729,7 +1761,7 @@
     if (action === 'rename_circuit') return mutRenameCircuit(st, p.circuitKey, p.newId);
     if (action === 'create_circuit') return mutCreateCircuit(st, p.originDb, p.endBoard, p.supplyClass, p.label, p.routeGroup || '', p.estTrunkM ?? 5.0, p.phase || 'TBD', p.addHop ?? true);
     if (action === 'split_board') return mutSplitBoard(st, p.parentBoard, p.newSuffix, p.mode, p.hopM, p.movePointNames, p.newCircuitSupplyClass || 'Power — Mains (P)', p.newCircuitLabel || '', p.newCircuitRouteGroup || '');
-    if (action === 'make_socket_remote') return mutMakeSocketRemote(st, p.pointName, p.targetBoxName, p.distM ?? 1.0, p.switchAtSB ?? true);
+    if (action === 'make_socket_remote') return mutMakeSocketRemote(st, p.pointName, p.targetBoxName, p.distM ?? 1.0, p.switchAtSB ?? true, p.feedFrom || '');
     if (action === 'change_module_supply') return mutChangeModuleSupply(st, p.pointName, p.targetSupplyClass, p.createNewIfMissing ?? true, Boolean(p.forceNewCircuit));
     if (action === 'add_board') return mutAddBoard(st, p.area, p.suffix, p.kind || 'Switchboard', p.desc || '', p.heightMm ?? 1200, p.plateOverride ?? null, p.notes || '', p.seriesOverride || '');
     if (action === 'update_board') return mutUpdateBoard(st, p.boardName, p.patch);
