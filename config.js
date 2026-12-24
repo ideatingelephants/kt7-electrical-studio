@@ -5,6 +5,6 @@
  * Google Apps Script -> Project Settings -> Script Properties.
  */
 window.KT7_CLOUD_CONFIG = {
-  appsScriptUrl: '',
+  appsScriptUrl: 'https://script.google.com/macros/s/AKfycbx4IP2le1zSYtt55Iw1Ax-HuJOHLUACBTx2Tw842YXduG-j2C9ItXZ7DnZ22r2CVMkv/exec',
   defaultModel: 'gemini-4-hydrogen',
 };
