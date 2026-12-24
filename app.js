@@ -869,7 +869,7 @@
                 <input type="number" step="0.1" min="0" value="${round2((p.distMm || 0) / 1000)}" data-pt-dist="${escAttr(p.pointName)}"
                   class="pt-dist-inp w-11 px-1 py-0.2 rounded border border-[var(--border)] bg-[var(--surface)] font-mono tnum text-right text-[11px]" title="Wire run from SB to fixture (m)" />
               ` : `
-                <button data-mkrem-pt="${escAttr(p.pointName)}" class="open-mkrem-btn px-1 py-0.2 rounded border border-[var(--border)] bg-[var(--surface)] hover:border-blue-500 text-[10px] font-mono cursor-pointer" title="Move ${p.pointName} into a Remote Socket Box">↗</button>
+                <button data-mkrem-pt="${escAttr(p.pointName)}" class="open-mkrem-btn px-1.5 py-0.2 rounded border border-[var(--border)] bg-[var(--surface)] hover:border-blue-500 hover:text-blue-400 text-[10px] font-mono cursor-pointer whitespace-nowrap" title="Move ${p.pointName} into a Remote Socket Box">↗ Rem</button>
               `}
               <span class="font-mono tnum text-[11px] text-[var(--muted)] w-10 text-right">${pc.totalWatts}W</span>
             </div>
@@ -2632,8 +2632,11 @@
           </label>
         </div>
       </div>
-      <div class="px-4 py-3 border-t border-[var(--border)] flex items-center justify-between shrink-0">
-        <button id="epArchive" class="btn-danger text-xs">Archive Point</button>
+      <div class="px-4 py-3 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <div class="flex items-center gap-2">
+          <button id="epArchive" class="btn-danger text-xs">Archive Point</button>
+          ${(pc.baseSockM > 0 && !pc.isRemoteBox && !pc.boardIsRemoteBox) ? `<button id="epMakeRemote" type="button" class="btn text-xs" title="Move this on-board socket into a Remote Socket Box (switched at SB or unswitched/daisy-chained)">↗ Make Remote…</button>` : ''}
+        </div>
         <div class="flex gap-2">
           <button id="mCancel" class="btn text-xs">Cancel</button>
           <button id="epSave" class="btn-primary text-xs">Save Changes</button>
@@ -2695,6 +2698,7 @@
     supSel.addEventListener('change', refreshReuseHint);
 
     document.getElementById('mClose').onclick = document.getElementById('mCancel').onclick = closeModal;
+    document.getElementById('epMakeRemote')?.addEventListener('click', () => openMakeRemoteModal(pt.pointName));
     document.querySelectorAll('.ep-pick-sku').forEach(b => b.addEventListener('click', () => {
       openSkuPickerModal({
         role: b.dataset.pickSku,
