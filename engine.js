@@ -856,7 +856,8 @@
             kind: 'point_switch', groupKey: pt.pointName, pointName: pt.pointName,
             row: pt.row || 99999, slot: pt.slot ?? 999, rawSlot: pt.slot,
             widthM: pc.swM, baseWidthM: pc.baseSwM,
-            label: pt.equipment || pt.spotLabel || pt.preset || pt.suffix,
+            label: pt.spotLabel || pt.equipment || pt.preset || pt.suffix,
+            spotLabel: pt.spotLabel || '', equipment: pt.equipment || '', preset: pt.preset || '',
             device: swDev, catNo: sku.catNo, skuDesc: sku.desc, skuSeries: sku.series,
             isCustomSku: sku.isCustom, crossSeriesSku: sku.crossSeries, skuOverride: pt.switchSkuOverride || '',
             autoCatNo: sku.autoCatNo, autoPrice: sku.autoPrice, unitPrice: Math.round(sku.price),
@@ -885,7 +886,8 @@
             kind: 'point_socket', groupKey: pt.pointName, pointName: pt.pointName,
             row: pt.row || 99999, slot: (pt.slot ?? 999) + 0.1, rawSlot: pt.slot,
             widthM: pc.sockM, baseWidthM: pc.baseSockM,
-            label: pt.equipment || pt.spotLabel || pt.preset || pt.suffix,
+            label: pt.spotLabel || pt.equipment || pt.preset || pt.suffix,
+            spotLabel: pt.spotLabel || '', equipment: pt.equipment || '', preset: pt.preset || '',
             device: skDev, catNo: sku.catNo, skuDesc: sku.desc, skuSeries: sku.series,
             isCustomSku: sku.isCustom, crossSeriesSku: sku.crossSeries, skuOverride: pt.socketSkuOverride || '',
             autoCatNo: sku.autoCatNo, autoPrice: sku.autoPrice, unitPrice: Math.round(sku.price),
@@ -919,7 +921,8 @@
           kind: 'remote_socket', groupKey: pt.pointName, pointName: pt.pointName,
           row: pt.row || 99999, slot: pt.slot ?? 999, rawSlot: pt.slot,
           widthM: pc.sockM, baseWidthM: pc.baseSockM,
-          label: pt.equipment || pt.spotLabel || pt.preset || pt.suffix,
+          label: pt.spotLabel || pt.equipment || pt.preset || pt.suffix,
+          spotLabel: pt.spotLabel || '', equipment: pt.equipment || '', preset: pt.preset || '',
           device: skDev, catNo: sku.catNo, skuDesc: sku.desc, skuSeries: sku.series,
           isCustomSku: sku.isCustom, crossSeriesSku: sku.crossSeries, skuOverride: pt.socketSkuOverride || '',
           autoCatNo: sku.autoCatNo, autoPrice: sku.autoPrice, unitPrice: Math.round(sku.price),
@@ -948,11 +951,14 @@
             ss.mechanismsCost += sku.price;
             recordCustomSku(sku);
           }
+          const targetPtInfo = ptByName[ct.controlsPoint || ''] || {};
+          const targetSpot = targetPtInfo.spotLabel || '';
           modules.push({
-            kind: 'control', groupKey: `ctrl:${ct.name}`, controlName: ct.name,
+            kind: 'control', groupKey: `ctrl:${ct.name}`, controlName: ct.name, controlsPoint: ct.controlsPoint || '',
             row: ct.row || 99999, slot: ct.slot ?? 999, rawSlot: ct.slot,
             widthM: cc.widthM, baseWidthM: cc.baseWidthM,
-            label: `${ct.controlsPoint} (${ct.action})`,
+            label: targetSpot || ct.controlsPoint || ct.name,
+            spotLabel: targetSpot, equipment: targetPtInfo.equipment || '', preset: ct.action || '',
             device: actDev, catNo: sku.catNo, skuDesc: sku.desc, skuSeries: sku.series,
             isCustomSku: sku.isCustom, crossSeriesSku: sku.crossSeries, skuOverride: ct.deviceSkuOverride || '',
             autoCatNo: sku.autoCatNo, autoPrice: sku.autoPrice, unitPrice: Math.round(sku.price),
@@ -2079,7 +2085,7 @@
       { type: 'function', name: 'update_board', description: 'Update board desc, heightMm, plateOverride, seriesOverride (Places!W), suffix, or notes.', parameters: { type: 'object', properties: { board_name: { type: 'string' }, desc: { type: 'string' }, heightMm: { type: 'integer' }, plateOverride: { type: 'integer' }, suffix: { type: 'string' }, notes: { type: 'string' }, seriesOverride: seriesProp }, required: ['board_name'] } },
       { type: 'function', name: 'remove_board', description: "Archive a board (Status='Removed'; checks dependencies).", parameters: { type: 'object', properties: { board_name: { type: 'string' } }, required: ['board_name'] } },
       { type: 'function', name: 'add_point', description: 'Add a new point/module on a board.', parameters: { type: 'object', properties: { board: { type: 'string' }, suffix: { type: 'string' }, preset: { type: 'string' }, circuit_key: { type: 'string' }, equipment: { type: 'string' }, qty: { type: 'integer' }, dist_m: { type: 'number' }, remote_box: { type: 'string' }, spot_label: { type: 'string' }, slot: { type: 'integer' } }, required: ['board', 'suffix', 'preset', 'circuit_key'] } },
-      { type: 'function', name: 'update_point', description: 'Update point properties (board, suffix, preset, circuitKey, equipment, qty, distM, slot, switchSkuOverride, socketSkuOverride, overrides, notes).', parameters: { type: 'object', properties: { point_name: { type: 'string' }, board: { type: 'string' }, suffix: { type: 'string' }, preset: { type: 'string' }, circuitKey: { type: 'string' }, equipment: { type: 'string' }, qty: { type: 'integer' }, distM: { type: 'number' }, remoteBox: { type: 'string' }, wattsOverride: { type: 'integer' }, wireSizeOverride: { type: 'number' }, slot: { type: 'integer' }, switchSkuOverride: { type: 'string' }, socketSkuOverride: { type: 'string' }, notes: { type: 'string' } }, required: ['point_name'] } },
+      { type: 'function', name: 'update_point', description: 'Update point properties (board, suffix, spotLabel, preset, circuitKey, equipment, qty, distM, slot, switchSkuOverride, socketSkuOverride, overrides, notes).', parameters: { type: 'object', properties: { point_name: { type: 'string' }, board: { type: 'string' }, suffix: { type: 'string' }, spotLabel: { type: 'string' }, preset: { type: 'string' }, circuitKey: { type: 'string' }, equipment: { type: 'string' }, qty: { type: 'integer' }, distM: { type: 'number' }, remoteBox: { type: 'string' }, wattsOverride: { type: 'integer' }, wireSizeOverride: { type: 'number' }, slot: { type: 'integer' }, switchSkuOverride: { type: 'string' }, socketSkuOverride: { type: 'string' }, notes: { type: 'string' } }, required: ['point_name'] } },
       { type: 'function', name: 'search_legrand_catalog', description: 'Search curated Aug 2026 Legrand modular catalog (726 SKUs across 7 finishes) by keyword, series, or category.', parameters: { type: 'object', properties: { query: { type: 'string' }, series: { type: 'string' }, category: { type: 'string' } } } },
       { type: 'function', name: 'update_control', description: 'Update an extra Control row including deviceSkuOverride (Controls!Y Cat. No., or "" for Auto).', parameters: { type: 'object', properties: { control_name: { type: 'string' }, hostBoard: { type: 'string' }, slot: { type: 'integer' }, action: { type: 'string' }, deviceSkuOverride: { type: 'string' }, notes: { type: 'string' } }, required: ['control_name'] } },
       { type: 'function', name: 'bulk_swap_sku', description: 'Bulk-assign (or clear to "" for Auto) a Legrand Cat. No. across matching active modules by scope (all/floor/area/board/series) and role (switch/socket/control).', parameters: { type: 'object', properties: { target_cat_no: { type: 'string' }, scope_type: { type: 'string', enum: ['all', 'floor', 'area', 'board', 'series'] }, scope_value: { type: 'string' }, match_role: { type: 'string', enum: ['switch', 'socket', 'control'] }, match_value: { type: 'string' }, allow_cross_series: { type: 'boolean' } }, required: ['target_cat_no', 'match_role', 'match_value'] } },

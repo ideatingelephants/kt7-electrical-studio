@@ -407,6 +407,27 @@
     if (activeGroup) wireActiveRouteEvents(activeGroup, filtered, activeIdx);
   }
 
+  function formatModuleDisplay(item) {
+    const isCtrl = item.kind === 'control';
+    const spot = String(item.spotLabel || '').trim();
+    const idTag = isCtrl ? (item.controlsPoint || item.controlName || '') : (item.pointName || '');
+    const equip = String(item.equipment || '').trim();
+    const preset = String(item.preset || '').trim();
+    const title = spot || idTag || equip || preset || 'Module';
+    const titleLow = title.toLowerCase();
+    let equipSub = '';
+    if (equip && equip.toLowerCase() !== titleLow) {
+      equipSub = equip;
+    } else if (isCtrl && preset) {
+      equipSub = preset;
+    } else if (!equip && preset && !titleLow.includes('socket') && preset.toLowerCase() !== titleLow) {
+      equipSub = preset;
+    }
+    const showId = Boolean(idTag && idTag.toLowerCase() !== titleLow);
+    const fullTip = [title, showId ? idTag : '', equip, preset].filter(Boolean).join(' · ');
+    return { title, idTag: showId ? idTag : '', equipSub, fullTip };
+  }
+
   function renderRoutesWorkbench() {
     const wb = document.getElementById('workbench');
     wb.innerHTML = `
@@ -672,14 +693,21 @@
                 const rckt = st.circuits.find(c => c.id === rp.circuitId);
                 const f = feedByPt.get(rp.pointName);
                 const dot = rcd?.supplyBucket === 'Inverter' ? 'bg-emerald-400' : 'bg-blue-400';
-                const rowTip = `${rp.pointName} · ${rp.preset} · ${rckt?.way || ''}${f?.from ? ` · ${f.isChain ? 'Chain' : 'Direct'} from ${f.from} (${round2((rp.distMm || 0) / 1000)}m)` : ''}`;
+                const disp = formatModuleDisplay(rp);
+                const rowTip = `${disp.fullTip} · ${rckt?.way || ''}${f?.from ? ` · ${f.isChain ? 'Chain' : 'Direct'} from ${f.from} (${round2((rp.distMm || 0) / 1000)}m)` : ''}`;
                 return `
-                  <div class="flex items-center justify-between gap-1 text-xs">
-                    <button data-edit-pt="${escAttr(rp.pointName)}" class="open-editpt-btn flex items-center gap-1.5 min-w-0 text-left hover:text-blue-400 cursor-pointer" title="${escAttr(rowTip)}">
-                      <span class="w-1.5 h-1.5 rounded-full ${dot} shrink-0"></span>
-                      <span class="truncate">${esc(rp.equipment || rp.spotLabel || rp.preset)}</span>
+                  <div class="flex items-start justify-between gap-1 text-xs py-0.5">
+                    <button data-edit-pt="${escAttr(rp.pointName)}" class="open-editpt-btn flex items-start gap-1.5 min-w-0 text-left hover:text-blue-400 cursor-pointer flex-1" title="${escAttr(rowTip)}">
+                      <span class="w-1.5 h-1.5 rounded-full ${dot} shrink-0 mt-1.5"></span>
+                      <span class="min-w-0 flex-1">
+                        <span class="flex items-baseline gap-1 min-w-0">
+                          <span class="font-medium truncate">${esc(disp.title)}</span>
+                          ${disp.idTag ? `<span class="font-mono text-[10px] text-[var(--muted)] shrink-0">${esc(disp.idTag)}</span>` : ''}
+                        </span>
+                        ${disp.equipSub ? `<span class="block text-[10px] text-[var(--muted)] truncate leading-tight">${esc(disp.equipSub)}</span>` : ''}
+                      </span>
                     </button>
-                    <div class="flex items-center gap-1 shrink-0 font-mono tnum text-[11px] text-[var(--muted)]">
+                    <div class="flex items-center gap-1 shrink-0 font-mono tnum text-[11px] text-[var(--muted)] pt-0.5">
                       ${hasMultiLegs && rckt?.way ? `<span class="text-[9px] opacity-75">${esc(rckt.way)}</span>` : ''}
                       <span>${rpc.totalWatts}W</span>
                     </div>
@@ -823,13 +851,20 @@
         const ckt = st.circuits.find(c => c.id === p.circuitId);
         const cd = der.circuitsDerived[p.circuitId];
         const dot = cd?.supplyBucket === 'Inverter' ? 'bg-emerald-400' : 'bg-blue-400';
+        const disp = formatModuleDisplay(p);
         return `
-          <div class="flex items-center justify-between gap-1 py-0.5 px-1 rounded hover:bg-[var(--surface2)]">
-            <button data-edit-pt="${escAttr(p.pointName)}" class="open-editpt-btn flex items-center gap-1.5 min-w-0 text-left flex-1 cursor-pointer" title="${escAttr(p.pointName + ' · ' + p.preset + ' · ' + (ckt?.way || ''))}">
-              <span class="w-1.5 h-1.5 rounded-full ${dot} shrink-0"></span>
-              <span class="truncate">${esc(p.equipment || p.spotLabel || p.preset)}</span>
+          <div class="flex items-start justify-between gap-1 py-0.5 px-1 rounded hover:bg-[var(--surface2)]">
+            <button data-edit-pt="${escAttr(p.pointName)}" class="open-editpt-btn flex items-start gap-1.5 min-w-0 text-left flex-1 cursor-pointer" title="${escAttr(disp.fullTip + ' · ' + (ckt?.way || ''))}">
+              <span class="w-1.5 h-1.5 rounded-full ${dot} shrink-0 mt-1.5"></span>
+              <span class="min-w-0 flex-1">
+                <span class="flex items-baseline gap-1 min-w-0">
+                  <span class="font-medium truncate">${esc(disp.title)}</span>
+                  ${disp.idTag ? `<span class="font-mono text-[10px] text-[var(--muted)] shrink-0">${esc(disp.idTag)}</span>` : ''}
+                </span>
+                ${disp.equipSub ? `<span class="block text-[10px] text-[var(--muted)] truncate leading-tight">${esc(disp.equipSub)}</span>` : ''}
+              </span>
             </button>
-            <div class="flex items-center gap-1 shrink-0">
+            <div class="flex items-center gap-1 shrink-0 pt-0.5">
               ${!pc.isOnBoardSocket ? `
                 <input type="number" step="0.1" min="0" value="${round2((p.distMm || 0) / 1000)}" data-pt-dist="${escAttr(p.pointName)}"
                   class="pt-dist-inp w-11 px-1 py-0.2 rounded border border-[var(--border)] bg-[var(--surface)] font-mono tnum text-right text-[11px]" title="Wire run from SB to fixture (m)" />
@@ -1260,8 +1295,12 @@
           kind: m.kind === 'control' ? 'control' : 'point',
           pointName: m.pointName || '',
           controlName: m.controlName || '',
+          controlsPoint: m.controlsPoint || '',
           widthM: m.widthM,
           label: m.label,
+          spotLabel: m.spotLabel || '',
+          equipment: m.equipment || '',
+          preset: m.preset || '',
           way: m.way,
           supply: m.supply,
           watts: m.watts,
@@ -1570,14 +1609,21 @@
                           }).join('')}
                         </div>
 
-                        <button data-u-kind="${u.kind}" data-u-pt="${escAttr(u.pointName)}" data-u-ctrl="${escAttr(u.controlName)}"
-                          class="tile-inspect-btn text-left cursor-pointer hover:opacity-80">
-                          <div class="font-semibold text-xs truncate" title="${escAttr(u.label)}">${esc(u.label)}</div>
-                          <div class="flex items-center justify-between gap-1 text-[10px] font-mono mod-sub">
-                            <span class="truncate">${u.isRemote ? `↗ ${u.remoteBox}` : u.switchedFrom ? `← ${u.switchedFrom}` : u.watts ? `${u.watts}W` : u.kind}</span>
-                            ${u.unitPrice ? `<span class="shrink-0 opacity-80">${fmtRs(u.unitPrice)}</span>` : ''}
-                          </div>
-                        </button>
+                        ${(() => {
+                          const disp = formatModuleDisplay(u);
+                          const subLine = [disp.idTag, disp.equipSub].filter(Boolean).join(' · ');
+                          return `
+                            <button data-u-kind="${u.kind}" data-u-pt="${escAttr(u.pointName)}" data-u-ctrl="${escAttr(u.controlName)}"
+                              class="tile-inspect-btn text-left cursor-pointer hover:opacity-85 space-y-0.5" title="${escAttr(disp.fullTip)}">
+                              <div class="font-semibold text-xs truncate leading-tight">${esc(disp.title)}</div>
+                              ${subLine ? `<div class="text-[10px] mod-sub truncate leading-tight opacity-85"><span class="font-mono">${esc(disp.idTag)}</span>${disp.idTag && disp.equipSub ? ' · ' : ''}${esc(disp.equipSub)}</div>` : ''}
+                              <div class="flex items-center justify-between gap-1 text-[10px] font-mono mod-sub">
+                                <span class="truncate">${u.isRemote ? `↗ ${u.remoteBox}` : u.switchedFrom ? `← ${u.switchedFrom}` : u.watts ? `${u.watts}W` : u.kind}</span>
+                                ${u.unitPrice ? `<span class="shrink-0 opacity-80">${fmtRs(u.unitPrice)}</span>` : ''}
+                              </div>
+                            </button>
+                          `;
+                        })()}
 
                         <div class="flex items-center justify-between pt-1 border-t border-current/10">
                           <button data-smove="${uIdx}" data-dir="-1" ${uIdx === 0 ? 'disabled' : ''} class="smove-btn px-1.5 py-0.5 rounded border border-current/15 text-[10px] disabled:opacity-25 cursor-pointer">◀</button>
@@ -2452,6 +2498,14 @@
       </div>
       <div class="p-4 overflow-y-auto space-y-3 text-xs">
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div class="sm:col-span-2 space-y-1">
+            <label class="block space-y-1">
+              <span class="text-[var(--muted)] font-medium">Room Spot / Use Label (<code class="font-mono">Plan!N</code>)</span>
+              <input id="epSpot" type="text" value="${escAttr(pt.spotLabel || '')}" placeholder="e.g. Dining ceiling, fridge, toaster, passage niche…" class="inp w-full" />
+            </label>
+            <div class="text-[11px] text-[var(--muted)]">Shown as the bold title on every board card (Tab 1) and physical plate tile (Tab 2).</div>
+          </div>
+
           <div class="space-y-1">
             <label class="block space-y-1">
               <span class="text-[var(--muted)] font-medium">Point Suffix / Name (<code class="font-mono">Plan!D</code>)</span>
@@ -2679,6 +2733,7 @@
 
       const patch = {
         board: bdSel.value,
+        spotLabel: document.getElementById('epSpot').value.trim(),
         preset: document.getElementById('epPreset').value,
         equipment: document.getElementById('epEquip').value,
         qty: qtyRaw === '' ? null : Math.max(1, Math.round(Number(qtyRaw))),
@@ -3430,6 +3485,9 @@
         <button id="mClose" class="btn-ghost text-xs">✕</button>
       </div>
       <div class="p-4 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+        <label class="space-y-1 sm:col-span-2"><span class="text-[var(--muted)]">Room Spot / Use Label (<code class="font-mono">Plan!N</code>, shown bold on cards &amp; plates)</span>
+          <input id="apSpot" type="text" placeholder="e.g. Dining ceiling, toaster, vanity mirror light…" class="inp w-full" />
+        </label>
         <div class="space-y-1">
           <label class="block space-y-1"><span class="text-[var(--muted)]">Point Suffix (e.g. 5, NewSkt1, DLR_CL10)</span>
             <input id="apSuf" type="text" placeholder="e.g. 5" class="inp w-full font-mono" />
@@ -3478,6 +3536,7 @@
       await mutate('add_point', {
         board: boardName,
         suffix: suf,
+        spotLabel: document.getElementById('apSpot').value.trim(),
         preset: document.getElementById('apPreset').value,
         circuitKey: document.getElementById('apCkt').value,
         equipment: document.getElementById('apEquip').value,
