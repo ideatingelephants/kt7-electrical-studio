@@ -1,0 +1,3018 @@
+/* KT7/2402 Electrical Planning Studio (v7.3) — Clean Interactive Frontend */
+(() => {
+  const UI = {
+    tab: 'routes',         // 'routes' | 'plates' | 'phases' | 'boq'
+    floorFilter: 'Floor 24',
+    dbFilter: 'ALL',
+    routeOnlyUnreviewed: false,
+    routeSearch: '',
+    selectedRouteKey: null,
+    editingRouteTitle: false,
+    plateFloor: 'ALL',
+    plateQuickFilter: 'ALL', // 'ALL' | 'ZERO_SPARE' | 'INV_MAINS' | 'ALERTS'
+    plateSearch: '',
+    selectedPlateBoard: 'KIT_App',
+    phaseDbFilter: 'ALL',
+    phaseSupplyFilter: 'ALL',
+    keepSameBoardPhase: true,
+    diffTabFilter: 'ALL',
+    aiOpen: false,          // Collapsed by default so workbenches get full width
+    aiInteractionId: null,
+    aiMessages: [
+      { role: 'bot', text: 'Ready! Loaded with your full live v7.3 AI_Skills rules, Legrand Series catalog, and 17 tools connected to your local staged draft. Ask me to split boards, rename circuits, isolate a dedicated circuit, switch board series finishes, edit distances, or balance R/Y/B phases.' }
+    ],
+    aiBusy: false,
+    data: null,
+  };
+
+  // Restore saved theme
+  if (localStorage.getItem('kt7_theme') === 'light') {
+    document.documentElement.classList.remove('dark');
+  }
+
+  // === API & FORMATTING HELPERS ===
+  async function apiGet(url) {
+    const r = await fetch(url);
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+    return j;
+  }
+  async function apiPost(url, body) {
+    if (window.KT7Cloud && window.KT7Cloud.isCloudMode()) {
+      return window.KT7Cloud.handlePost(url, body);
+    }
+    const r = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body || {}),
+    });
+    const j = await r.json();
+    if (!r.ok || j.ok === false) throw new Error(j.error || `HTTP ${r.status}`);
+    return j;
+  }
+
+  let toastTimer = null;
+  function showToast(msg, kind = 'ok') {
+    const el = document.getElementById('toastBar');
+    el.textContent = msg;
+    el.className = `fixed bottom-4 left-1/2 -translate-x-1/2 z-50 px-3.5 py-2 rounded-lg text-xs font-medium shadow-xl pointer-events-none border ${
+      kind === 'err' ? 'bg-red-950/95 text-red-200 border-red-500/60'
+      : kind === 'warn' ? 'bg-amber-950/95 text-amber-200 border-amber-500/60'
+      : 'bg-emerald-950/95 text-emerald-200 border-emerald-500/60'
+    }`;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.add('hidden'), 4000);
+  }
+
+  async function mutate(action, params, toastMsg) {
+    try {
+      const res = await apiPost('/api/mutate', { action, params });
+      UI.data = res.payload;
+      renderAll();
+      if (toastMsg) showToast(toastMsg, 'ok');
+      return res.result;
+    } catch (err) {
+      showToast(err.message, 'err');
+      throw err;
+    }
+  }
+
+  function esc(s) {
+    return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+  function escAttr(s) { return esc(s).replace(/'/g, '&#39;'); }
+  function round2(n) { return Math.round((Number(n) || 0) * 100) / 100; }
+  function fmtRs(n) {
+    const num = Math.round(Number(n) || 0);
+    return '₹' + num.toLocaleString('en-IN');
+  }
+  function fmtRsDec(n) {
+    const num = Number(n) || 0;
+    return '₹' + num.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+  function fmtRsShort(n) {
+    const num = Number(n) || 0;
+    if (Math.abs(num) >= 100000) return '₹' + (num / 100000).toFixed(2) + 'L';
+    if (Math.abs(num) >= 1000) return '₹' + (num / 1000).toFixed(1) + 'k';
+    return fmtRs(num);
+  }
+  function fmtDeltaRs(n) {
+    const num = Math.round(Number(n) || 0);
+    if (num === 0) return '₹0';
+    return (num > 0 ? '+' : '−') + '₹' + Math.abs(num).toLocaleString('en-IN');
+  }
+  function calcPointName(board, suffix) {
+    const s = String(suffix || '').trim().replace(/\s+/g, '_');
+    if (!s) return board;
+    return s.includes('_') ? s : `${board}_${s}`;
+  }
+  function parseOptNum(raw) {
+    const s = String(raw ?? '').trim();
+    if (s === '') return null;
+    const n = Number(s);
+    return Number.isFinite(n) ? n : null;
+  }
+
+  // Legrand series visual helpers
+  function seriesThemeClass(seriesName) {
+    const s = (seriesName || '').toLowerCase();
+    if (s.includes('matt black')) return 'plate-mb';
+    if (s.includes('white')) return 'plate-white';
+    if (s.includes('magnesium') || s.includes('charcoal')) return 'plate-mag';
+    return 'plate-mt';
+  }
+  function seriesShortBadge(seriesName) {
+    const s = seriesName || '';
+    if (s.includes('Matt Titanium')) return { code: 'Adv·MT', dot: '#4b5563' };
+    if (s.includes('Matt White')) return { code: 'Adv·MW', dot: '#e2e8f0' };
+    if (s.includes('Matt Black')) return { code: 'Adv·MB', dot: '#111827' };
+    if (s.includes('Arteor · White')) return { code: 'Art·W', dot: '#f8fafc' };
+    if (s.includes('Arteor · Magnesium')) return { code: 'Art·Mg', dot: '#64748b' };
+    if (s.includes('Myrius · White')) return { code: 'Myr·W', dot: '#f1f5f9' };
+    if (s.includes('Myrius · Charcoal')) return { code: 'Myr·CG', dot: '#374151' };
+    return { code: s.slice(0, 6) || '—', dot: '#64748b' };
+  }
+
+  function closePopovers() {
+    document.getElementById('healthPopover')?.classList.add('hidden');
+    document.getElementById('utilMenu')?.classList.add('hidden');
+  }
+
+  // === ROUTE GROUPING BUILDER ===
+  function buildRouteGroups() {
+    const st = UI.data.state;
+    const der = UI.data.derived;
+    const groupsMap = new Map();
+
+    const activeFinals = st.circuits.filter(c => {
+      if (c.status === 'Removed') return false;
+      const cd = der.circuitsDerived[c.id];
+      return cd && !cd.isFeeder;
+    });
+
+    activeFinals.forEach(c => {
+      const cd = der.circuitsDerived[c.id];
+      const key = (c.routeGroup && c.routeGroup.trim()) ? c.routeGroup.trim() : `${c.originDb} · ${c.endBoard}`;
+      if (!groupsMap.has(key)) {
+        groupsMap.set(key, {
+          key,
+          isAssignedGroup: !!(c.routeGroup && c.routeGroup.trim()),
+          originDb: c.originDb,
+          floor: cd.floor,
+          circuits: [],
+        });
+      }
+      groupsMap.get(key).circuits.push(c);
+    });
+
+    const list = Array.from(groupsMap.values()).map(g => {
+      const cids = new Set(g.circuits.map(c => c.id));
+      const hops = st.trunkHops.filter(h => h.status === 'Active' && cids.has(h.circuitId));
+      const rep7 = der.conduitGroups.find(cg => cg.name === g.key);
+      let peakArea = 0, peakWires = 0, conduitM = 0, recPipe = '20 mm PVC HMS', fillPct = 0, pipeCost = 0, source = 'Circuit-level';
+      if (rep7) {
+        ({ peakAreaMm2: peakArea, peakWires, conduitM, recPipe, fillPct, pipeCost, source } = rep7);
+      } else {
+        peakArea = g.circuits.reduce((s, c) => s + (der.circuitsDerived[c.id]?.wireAreaMm2 || 0), 0);
+        peakWires = g.circuits.reduce((s, c) => s + (der.circuitsDerived[c.id]?.wireCount || 0), 0);
+        conduitM = Math.max(...g.circuits.map(c => der.circuitsDerived[c.id]?.effectiveTrunkM || 0), 0);
+        const bore = peakArea <= 84 ? 211 : peakArea <= 141 ? 353 : peakArea <= 239 ? 598 : 706;
+        const rate = peakArea <= 84 ? 28 : peakArea <= 141 ? 42 : peakArea <= 239 ? 68 : 84;
+        recPipe = peakArea <= 84 ? '20 mm PVC HMS' : peakArea <= 141 ? '25 mm PVC HMS' : peakArea <= 239 ? '32 mm PVC HMS' : '⚠️ Split 2×25 mm';
+        fillPct = Math.round((peakArea / bore) * 1000) / 10;
+        pipeCost = Math.round(conduitM * rate);
+      }
+      const connW = g.circuits.reduce((s, c) => s + (der.circuitsDerived[c.id]?.connectedW || 0), 0);
+      const realW = g.circuits.reduce((s, c) => s + (der.circuitsDerived[c.id]?.activeRealisticW || 0), 0);
+      const supplies = new Set(g.circuits.map(c => der.circuitsDerived[c.id]?.supplyBucket));
+      const supplyNote = (supplies.has('Inverter') && supplies.has('Mains')) ? '⚠️ Inv + Mains' : (supplies.has('Inverter') ? 'Inverter Only' : 'Mains Only');
+      const hasAlerts = g.circuits.some(c => (der.circuitsDerived[c.id]?.alerts || []).length > 0);
+      return { ...g, hops, peakArea, peakWires, conduitM, recPipe, fillPct, pipeCost, source, connW, realW, supplyNote, hasAlerts };
+    });
+
+    list.sort((a, b) => a.originDb.localeCompare(b.originDb) || a.key.localeCompare(b.key));
+    return list;
+  }
+
+  function jumpToBoardRoute(boardName) {
+    const groups = buildRouteGroups();
+    const der = UI.data.derived;
+    const match = groups.find(g => g.circuits.some(c => (der.circuitsDerived[c.id]?.boardsTouched || []).includes(boardName)));
+    if (match) {
+      UI.tab = 'routes';
+      UI.floorFilter = match.floor;
+      UI.dbFilter = 'ALL';
+      UI.routeOnlyUnreviewed = false;
+      UI.routeSearch = '';
+      UI.selectedRouteKey = match.key;
+      renderAll();
+    } else {
+      showToast(`No active final route touches ${boardName}`, 'warn');
+    }
+  }
+
+  function jumpToPlateBoard(boardName) {
+    UI.tab = 'plates';
+    UI.plateFloor = 'ALL';
+    UI.plateQuickFilter = 'ALL';
+    UI.plateSearch = '';
+    UI.selectedPlateBoard = boardName;
+    renderAll();
+  }
+
+  // === TOP COMMAND BAR ===
+  function renderTopBar() {
+    const { state, derived, diff, settings } = UI.data;
+    const t = derived.totals;
+    const d = derived.delta || { grandTotalCost: 0 };
+
+    const roleTag = settings.isCloud ? (settings.canPush ? ' · Push' : ' · View') : '';
+    document.getElementById('schemaPill').textContent = (state.schemaVersion || 'v7.3') + roleTag;
+    document.getElementById('btnLockSession')?.classList.toggle('hidden', !settings.isCloud);
+    document.getElementById('syncSubtitle').textContent = `Synced ${state.syncedAt} · ${t.activeBoards} boards · ${t.activeCircuits} ckts · ${t.activePoints} pts`;
+
+    // Health trigger badge
+    const hBtn = document.getElementById('btnHealthPop');
+    const hTxt = document.getElementById('healthBadgeText');
+    hTxt.textContent = t.errors > 0 ? `${t.errors} 🔴 · ${t.warnings} ⚠️` : `0 🔴 · ${t.warnings} ⚠️`;
+    hBtn.className = `btn text-xs font-mono tnum flex items-center gap-1.5 px-2 py-1 ${
+      t.errors > 0 ? 'border-red-500/60 text-red-400' : 'text-[var(--fg)]'
+    }`;
+
+    // Health popover contents
+    const sancOver = t.demandKw > t.sanctionedLimitKw;
+    const topAlerts = derived.alerts.slice(0, 8);
+    document.getElementById('healthPopover').innerHTML = `
+      <div class="flex items-center justify-between gap-2">
+        <span class="font-semibold">Apartment Health &amp; Load</span>
+        <span class="font-mono text-[11px] whitespace-nowrap shrink-0 ${t.errors > 0 ? 'text-red-400' : 'text-emerald-400'}">${t.errors} Errors · ${t.warnings} Warnings</span>
+      </div>
+      <div class="grid grid-cols-2 gap-1.5 font-mono tnum text-[11px]">
+        <div class="card2 rounded-lg p-2">
+          <div class="text-[var(--muted)]">Peak Demand (@${Math.round(state.diversityFactor*100)}%)</div>
+          <div class="font-bold ${sancOver ? 'text-amber-400' : 'text-emerald-400'}">${t.demandKw} / ${t.sanctionedLimitKw} kW</div>
+          <div class="text-[10px] text-[var(--muted)]">Real ${t.realisticKw} · Conn ${t.connectedKw} kW</div>
+        </div>
+        <div class="card2 rounded-lg p-2">
+          <div class="text-[var(--muted)]">⚡ 3-Ph Inverter</div>
+          <div class="font-bold text-emerald-400">${t.invKva} kVA</div>
+          <div class="text-[10px] text-[var(--muted)]">${t.invRealisticKw} kW peak (${t.invDemandKw} kW dem)</div>
+        </div>
+      </div>
+      <div class="text-[11px] text-[var(--muted)] font-mono flex items-center justify-between gap-2">
+        <span class="whitespace-nowrap">${t.activeBoards} Boards · ${t.activeCircuits} Ckts · ${t.activePoints} Pts</span>
+        <span class="truncate text-right">${esc(state.legrandCatalog?.defaults?.tier1Series?.split(' · ')[1] || 'Legrand')}</span>
+      </div>
+      ${topAlerts.length ? `
+        <div class="border-t border-[var(--border)] pt-2 space-y-1 max-h-40 overflow-y-auto">
+          <div class="text-[10px] uppercase tracking-wider text-[var(--muted)] font-semibold">Active Alerts (${derived.alerts.length})</div>
+          ${topAlerts.map(a => `
+            <div class="flex items-start gap-1.5 text-[11px] leading-snug">
+              <span class="font-mono font-semibold shrink-0 ${a.level === 'error' ? 'text-red-400' : 'text-amber-400'}">${esc(a.target.split(' · ')[0].slice(0, 18))}</span>
+              <span class="text-[var(--muted)] truncate">${esc(a.msg)}</span>
+            </div>
+          `).join('')}
+        </div>
+      ` : ''}
+    `;
+
+    // BoQ Pill
+    const deltaCls = d.grandTotalCost > 0 ? 'text-amber-400' : d.grandTotalCost < 0 ? 'text-emerald-400' : 'text-[var(--muted)]';
+    document.getElementById('boqPillText').innerHTML = `${fmtRsShort(derived.boq.grandTotalCost)}${
+      d.grandTotalCost !== 0 ? ` <span class="${deltaCls}">(${fmtDeltaRs(d.grandTotalCost)})</span>` : ''
+    }`;
+
+    // Push CTA
+    const pushBtn = document.getElementById('btnGoDiff');
+    const pill = document.getElementById('diffCountPill');
+    pill.textContent = String(diff.totalChanges);
+    if (diff.totalChanges > 0) {
+      pushBtn.className = 'btn-primary text-xs font-semibold flex items-center gap-1.5 px-2.5 py-1';
+      pill.className = 'px-1.5 py-0.2 rounded-full text-[11px] font-mono bg-white/20 text-white';
+    } else {
+      pushBtn.className = 'btn text-xs font-medium flex items-center gap-1.5 px-2.5 py-1';
+      pill.className = 'px-1.5 py-0.2 rounded-full text-[11px] font-mono card2 text-[var(--muted)]';
+    }
+
+    // Tabs
+    const tabs = [
+      { id: 'routes', label: 'Routes' },
+      { id: 'plates', label: 'Plates' },
+      { id: 'phases', label: 'Phases' },
+      { id: 'boq',    label: 'BoQ & Push', badge: diff.totalChanges },
+    ];
+    document.getElementById('mainTabs').innerHTML = tabs.map(tb => `
+      <button data-tab="${tb.id}" class="main-tab-btn px-3 py-1 rounded-md text-xs font-medium cursor-pointer transition flex items-center gap-1.5 whitespace-nowrap ${
+        UI.tab === tb.id ? 'bg-[var(--surface)] text-[var(--fg)] shadow-sm font-semibold' : 'text-[var(--muted)] hover:text-[var(--fg)]'
+      }">${tb.label}${tb.badge > 0 ? `<span class="w-1.5 h-1.5 rounded-full bg-amber-400"></span>` : ''}</button>
+    `).join('');
+    document.querySelectorAll('.main-tab-btn').forEach(b => b.addEventListener('click', () => {
+      UI.tab = b.dataset.tab;
+      UI.editingRouteTitle = false;
+      renderAll();
+    }));
+
+    // Theme menu label
+    document.getElementById('themeMenuLabel').textContent = document.documentElement.classList.contains('dark')
+      ? '☀️ Switch to Light Mode' : '🌙 Switch to Dark Mode';
+
+    // AI Drawer toggle state
+    const drawer = document.getElementById('aiDrawer');
+    drawer.classList.toggle('hidden', !UI.aiOpen);
+    const aiBtn = document.getElementById('btnToggleAI');
+    aiBtn.className = UI.aiOpen
+      ? 'btn-primary text-xs font-medium flex items-center gap-1 px-2.5 py-1'
+      : 'btn text-xs font-medium flex items-center gap-1 px-2.5 py-1';
+    document.getElementById('aiModelPill').textContent = settings.model;
+    document.getElementById('aiKeyBanner').classList.toggle('hidden', settings.hasApiKey);
+  }
+
+  // =========================================================================
+  // WORKBENCH 1: ROUTES & BOARDS STUDIO (Full-Width, Zero-Clutter, All Remote Boxes)
+  // =========================================================================
+  function getFilteredRoutes(allGroups) {
+    const der = UI.data.derived;
+    const q = UI.routeSearch.trim().toLowerCase();
+    return allGroups.filter(g => {
+      if (UI.floorFilter !== 'ALL' && g.floor !== UI.floorFilter) return false;
+      if (UI.dbFilter !== 'ALL' && g.originDb !== UI.dbFilter) return false;
+      if (UI.routeOnlyUnreviewed && g.source === 'Hop-verified') return false;
+      if (q) {
+        const matchKey = g.key.toLowerCase().includes(q);
+        const matchCkt = g.circuits.some(c => c.way.toLowerCase().includes(q) || c.id.toLowerCase().includes(q));
+        const matchBd = g.circuits.some(c => (der.circuitsDerived[c.id]?.boardsTouched || []).some(b => b.toLowerCase().includes(q)));
+        if (!matchKey && !matchCkt && !matchBd) return false;
+      }
+      return true;
+    });
+  }
+
+  function renderRouteSidebarList(filtered, activeGroup) {
+    const verifiedCount = filtered.filter(g => g.source === 'Hop-verified').length;
+    const statsEl = document.getElementById('routeListStats');
+    if (statsEl) {
+      statsEl.innerHTML = `<span class="whitespace-nowrap">${filtered.length} routes · ${filtered.reduce((s, g) => s + g.circuits.length, 0)} ckts</span><span class="text-emerald-400 whitespace-nowrap">${verifiedCount} hop-ok</span>`;
+    }
+    const listEl = document.getElementById('routeListItems');
+    if (!listEl) return;
+    if (!filtered.length) {
+      listEl.innerHTML = `<div class="p-4 text-center text-xs text-[var(--muted)]">No routes match filter.</div>`;
+      return;
+    }
+    listEl.innerHTML = filtered.map(g => {
+      const sel = activeGroup && g.key === activeGroup.key;
+      const shortPipe = g.recPipe.includes('Split') ? '2×25mm' : g.recPipe.split(' ')[0] + 'mm';
+      const dotCls = g.hasAlerts ? 'bg-amber-400' : g.source === 'Hop-verified' ? 'bg-emerald-400' : 'bg-slate-500';
+      const dotTitle = g.hasAlerts ? 'Has circuit alert' : g.source === 'Hop-verified' ? 'Hop-verified' : 'Unreviewed (circuit-level est.)';
+      return `
+        <button data-rkey="${escAttr(g.key)}" class="route-list-btn w-full text-left px-2.5 py-2 rounded-lg border transition cursor-pointer ${
+          sel ? 'border-blue-500/80 bg-blue-600/12' : 'border-transparent hover:bg-[var(--surface2)]'
+        }">
+          <div class="flex items-center justify-between gap-1.5">
+            <span class="flex items-center gap-1.5 min-w-0">
+              <span class="w-1.5 h-1.5 rounded-full ${dotCls} shrink-0" title="${dotTitle}"></span>
+              <span class="font-medium truncate">${esc(g.key.replace(/^DB\d · /, ''))}</span>
+            </span>
+            <span class="text-[10px] font-mono tnum px-1.5 py-0.2 rounded card2 text-[var(--muted)] shrink-0">${g.originDb}·${g.circuits.length}c</span>
+          </div>
+          <div class="flex items-center justify-between gap-1 mt-0.5 pl-3 text-[11px] font-mono tnum text-[var(--muted)]">
+            <span>${shortPipe} · ${g.fillPct}% · ${g.conduitM}m</span>
+            <span>${(g.realW/1000).toFixed(2)} kW</span>
+          </div>
+        </button>
+      `;
+    }).join('');
+
+    document.querySelectorAll('.route-list-btn').forEach(b => b.addEventListener('click', () => {
+      UI.selectedRouteKey = b.dataset.rkey;
+      UI.editingRouteTitle = false;
+      updateRoutesContent();
+    }));
+  }
+
+  function updateRoutesContent() {
+    const allGroups = buildRouteGroups();
+    const filtered = getFilteredRoutes(allGroups);
+    let activeGroup = filtered.find(g => g.key === UI.selectedRouteKey) || filtered[0] || null;
+    if (activeGroup) UI.selectedRouteKey = activeGroup.key;
+
+    renderRouteSidebarList(filtered, activeGroup);
+
+    const detailEl = document.getElementById('routeDetailPane');
+    if (!detailEl) return;
+    const activeIdx = activeGroup ? filtered.findIndex(g => g.key === activeGroup.key) : -1;
+    detailEl.innerHTML = activeGroup
+      ? renderActiveRouteDetail(activeGroup, allGroups, filtered, activeIdx)
+      : '<div class="card rounded-xl p-8 text-center text-[var(--muted)]">No routes match your current filter.</div>';
+    if (activeGroup) wireActiveRouteEvents(activeGroup, filtered, activeIdx);
+  }
+
+  function renderRoutesWorkbench() {
+    const wb = document.getElementById('workbench');
+    wb.innerHTML = `
+      <div class="flex flex-col lg:flex-row gap-3 h-full min-h-0">
+        <!-- Left Sidebar (Fixed clean width, never resets search focus!) -->
+        <aside class="w-full lg:w-72 shrink-0 card rounded-xl p-2.5 flex flex-col gap-2 max-h-[calc(100vh-76px)]">
+          <div class="grid grid-cols-3 gap-1">
+            ${['Floor 24', 'Floor 25', 'ALL'].map(fl => `
+              <button data-fl="${fl}" class="fl-btn py-1 rounded-md text-xs cursor-pointer transition ${
+                UI.floorFilter === fl ? 'bg-blue-600 text-white font-semibold' : 'card2 text-[var(--muted)] hover:text-[var(--fg)]'
+              }">${fl === 'ALL' ? 'All Flr' : fl.replace('Floor ', 'Flr ')}</button>
+            `).join('')}
+          </div>
+          <div class="grid grid-cols-5 gap-1">
+            ${['ALL', 'DB1', 'DB2', 'DB3', 'DB4'].map(db => `
+              <button data-db="${db}" class="db-btn py-1 rounded-md text-[11px] font-mono cursor-pointer transition ${
+                UI.dbFilter === db ? 'bg-blue-600/20 text-blue-400 border border-blue-500/40 font-semibold' : 'card2 text-[var(--muted)] hover:text-[var(--fg)]'
+              }">${db}</button>
+            `).join('')}
+          </div>
+          <div class="flex gap-1.5 min-w-0">
+            <input id="routeSearchInp" type="text" value="${escAttr(UI.routeSearch)}" placeholder="Filter board, DB1-08…" class="inp flex-1 min-w-0 text-xs" />
+            <button id="btnAddBoardGlobal" class="btn text-xs px-2 shrink-0" title="Add New Switchboard or Remote Box">+SB</button>
+          </div>
+          <div class="flex items-center justify-between gap-2 text-[11px]">
+            <button id="btnToggleUnrev" class="px-2 py-0.5 rounded-full border cursor-pointer transition whitespace-nowrap shrink-0 ${
+              UI.routeOnlyUnreviewed ? 'border-amber-500/60 bg-amber-500/15 text-amber-400 font-medium' : 'border-[var(--border)] text-[var(--muted)] hover:text-[var(--fg)]'
+            }">Unreviewed</button>
+            <div id="routeListStats" class="font-mono tnum text-[10px] text-[var(--muted)] flex items-center gap-2 whitespace-nowrap"></div>
+          </div>
+          <div id="routeListItems" class="flex-1 overflow-y-auto space-y-0.5 pr-0.5"></div>
+        </aside>
+
+        <!-- Right Canvas -->
+        <section id="routeDetailPane" class="flex-1 min-w-0 space-y-3 overflow-y-auto pb-4"></section>
+      </div>
+    `;
+
+    // Wire static sidebar controls ONCE per tab render (preserves search focus!)
+    document.querySelectorAll('.fl-btn').forEach(b => b.addEventListener('click', () => {
+      UI.floorFilter = b.dataset.fl;
+      renderRoutesWorkbench();
+    }));
+    document.querySelectorAll('.db-btn').forEach(b => b.addEventListener('click', () => {
+      UI.dbFilter = b.dataset.db;
+      renderRoutesWorkbench();
+    }));
+    document.getElementById('btnToggleUnrev').addEventListener('click', () => {
+      UI.routeOnlyUnreviewed = !UI.routeOnlyUnreviewed;
+      renderRoutesWorkbench();
+    });
+    document.getElementById('routeSearchInp').addEventListener('input', e => {
+      UI.routeSearch = e.target.value;
+      updateRoutesContent(); // Only refreshes list & detail — NEVER recreates input!
+    });
+    document.getElementById('btnAddBoardGlobal').addEventListener('click', () => openAddBoardModal());
+
+    updateRoutesContent();
+  }
+
+  function renderActiveRouteDetail(group, allGroups, filtered, activeIdx) {
+    const st = UI.data.state;
+    const der = UI.data.derived;
+    const sameDbOthers = allGroups.filter(g => g.originDb === group.originDb && g.key !== group.key);
+    const fillPct = Math.min(100, group.fillPct);
+    const fillColor = group.fillPct > 40 ? 'var(--err)' : group.fillPct > 32 ? 'var(--warn)' : 'var(--inv)';
+
+    const cids = new Set(group.circuits.map(c => c.id));
+    const sbNames = [];
+    const seen = new Set();
+
+    // Order switchboards by Trunk_Hops order first, then remaining Plan switchboards
+    const orderedHops = [...group.hops].sort((a, b) => a.hopNum - b.hopNum);
+    orderedHops.forEach(h => {
+      for (const bn of [h.fromPlace, h.toPlace]) {
+        const pl = st.places.find(p => p.name === bn && p.status !== 'Removed');
+        if (pl && pl.kind === 'Switchboard' && !seen.has(bn)) { seen.add(bn); sbNames.push(bn); }
+      }
+    });
+    group.circuits.forEach(c => {
+      if (c.endBoard) {
+        const epl = st.places.find(p => p.name === c.endBoard && p.status !== 'Removed');
+        if (epl && epl.kind === 'Switchboard' && !seen.has(c.endBoard)) { seen.add(c.endBoard); sbNames.push(c.endBoard); }
+      }
+      (der.circuitsDerived[c.id]?.boardsTouched || []).forEach(bn => {
+        const pl = st.places.find(p => p.name === bn && p.status !== 'Removed');
+        if (pl && pl.kind === 'Switchboard' && !seen.has(bn)) { seen.add(bn); sbNames.push(bn); }
+      });
+    });
+
+    // Collect ALL unswitched Remote Socket Boxes touched by circuits in this route (Bug #2 fix!)
+    // (Points whose Plan!B is a Remote Socket Box, e.g. DLR_BuffetBack, DLR_BuffetLeft, DLR_W1_2, DLR_W2!)
+    const directRemBoxPts = new Map(); // boxName -> [pt, ...]
+    st.plan.forEach(p => {
+      if (p.status === 'Removed' || !cids.has(p.circuitId)) return;
+      const bpl = st.places.find(x => x.name === p.board && x.status !== 'Removed');
+      if (bpl && bpl.kind === 'Remote Socket Box') {
+        if (!directRemBoxPts.has(p.board)) directRemBoxPts.set(p.board, []);
+        directRemBoxPts.get(p.board).push(p);
+      }
+    });
+
+    // Build hop edges
+    const hopEdges = new Map();
+    orderedHops.forEach(h => {
+      const k = `${h.fromPlace}→${h.toPlace}`;
+      if (!hopEdges.has(k)) hopEdges.set(k, { from: h.fromPlace, to: h.toPlace, lenM: (h.lengthMm || 0) / 1000, hops: [] });
+      hopEdges.get(k).hops.push(h);
+    });
+
+    // Track which direct unswitched remote boxes have already been attached to a switchboard
+    const attachedDirectRemBoxes = new Set();
+
+    const renderRemoteBoxCard = (rbox, rpts, isUnswitchedChain = false) => {
+      const rpd = der.placesDerived[rbox];
+      const segM = round2((rpts[0]?.distMm || 0) / 1000);
+      const rBadge = seriesShortBadge(rpd?.activeSeries);
+      return `
+        <div class="flex items-start gap-1.5">
+          <div class="shrink-0 flex flex-col items-center pt-3">
+            <div class="flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border border-[var(--border)] bg-[var(--surface)]">
+              <input type="number" step="0.1" min="0" value="${segM}" data-rbox-pts="${escAttr(rpts.map(x => x.pointName).join(','))}"
+                class="rbox-dist-inp w-10 font-mono tnum text-center bg-transparent font-semibold text-[11px] outline-none" title="Shared drop wire run (Plan!M)" />
+              <span class="text-[10px] font-mono text-[var(--muted)]">m</span>
+            </div>
+            <div class="flex items-center w-14 my-0.5">
+              <div class="flex-1 border-t-2 border-dashed ${isUnswitchedChain ? 'border-emerald-500/60' : 'border-[var(--muted)]/60'}"></div>
+              <div class="${isUnswitchedChain ? 'text-emerald-400' : 'text-[var(--muted)]'} text-[10px] leading-none">▸</div>
+            </div>
+            <span class="text-[9px] font-mono text-[var(--muted)]">${isUnswitchedChain ? 'Unsw·Plan!M' : 'Plan!M'}</span>
+          </div>
+          <div class="w-56 rounded-xl border border-dashed border-[var(--border)] bg-[var(--surface2)]/70 p-2 space-y-1">
+            <div class="flex items-center justify-between gap-1">
+              <button data-jump-plate="${escAttr(rbox)}" class="jump-plate-btn font-mono font-semibold text-xs truncate hover:text-blue-400 cursor-pointer text-left" title="Open ${rbox} in Plate Slot Designer">${esc(rbox)}</button>
+              <div class="flex items-center gap-1 shrink-0">
+                <span class="text-[10px] font-mono text-[var(--muted)]" title="${escAttr(rpd?.activeSeries || '')}">${rBadge.code}</span>
+                <span class="text-[10px] font-mono tnum px-1 rounded card text-[var(--muted)]">${rpd ? `${rpd.usedM}/${rpd.recPlateM}M` : ''}</span>
+              </div>
+            </div>
+            <div class="pt-1 border-t border-[var(--border)]/70 space-y-0.5">
+              ${rpts.map(rp => {
+                const rpc = der.planCalc[rp.pointName];
+                const rcd = der.circuitsDerived[rp.circuitId];
+                const dot = rcd?.supplyBucket === 'Inverter' ? 'bg-emerald-400' : 'bg-blue-400';
+                return `
+                  <div class="flex items-center justify-between gap-1 text-xs">
+                    <button data-edit-pt="${escAttr(rp.pointName)}" class="open-editpt-btn flex items-center gap-1.5 min-w-0 text-left hover:text-blue-400 cursor-pointer" title="${escAttr(rp.pointName + ' · ' + rp.preset)}">
+                      <span class="w-1.5 h-1.5 rounded-full ${dot} shrink-0"></span>
+                      <span class="truncate">${esc(rp.equipment || rp.spotLabel || rp.preset)}</span>
+                    </button>
+                    <span class="font-mono tnum text-[11px] text-[var(--muted)] shrink-0">${rpc.totalWatts}W</span>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </div>
+        </div>
+      `;
+    };
+
+    const boardCardsHtml = sbNames.map((bn, idx) => {
+      const pl = st.places.find(p => p.name === bn);
+      const pd = der.placesDerived[bn];
+      const incoming = Array.from(hopEdges.values()).find(e => e.to === bn);
+      const hopLenM = incoming ? incoming.lenM : round2((group.circuits.find(c => c.endBoard === bn)?.estTrunkMm || 5000) / 1000);
+      const hopFrom = incoming ? incoming.from : group.originDb;
+      const isHopVerified = !!incoming;
+
+      // Separate points on this SB belonging to THIS route vs OTHER routes
+      const allSbPoints = st.plan.filter(p => p.status !== 'Removed' && p.board === bn);
+      const routeSbPoints = allSbPoints.filter(p => cids.has(p.circuitId));
+      const otherRoutePoints = allSbPoints.filter(p => !cids.has(p.circuitId));
+
+      const localPoints = routeSbPoints.filter(p => !der.planCalc[p.pointName]?.isRemoteBox);
+      const remMap = new Map();
+      routeSbPoints.forEach(p => {
+        const pc = der.planCalc[p.pointName];
+        if (pc?.isRemoteBox) {
+          if (!remMap.has(pc.resolvedSockBox)) remMap.set(pc.resolvedSockBox, []);
+          remMap.get(pc.resolvedSockBox).push(p);
+        }
+      });
+      // Merge any unswitched points residing directly in a switched remote box (e.g. DLR_W1_2 on DLR_W1!)
+      for (const [rbox, rpts] of remMap.entries()) {
+        if (directRemBoxPts.has(rbox)) {
+          directRemBoxPts.get(rbox).forEach(up => {
+            if (!rpts.some(x => x.pointName === up.pointName)) rpts.push(up);
+          });
+          attachedDirectRemBoxes.add(rbox);
+        }
+      }
+      // Attach unswitched remote boxes whose circuit has endBoard == bn (or on last SB as fallback)
+      const unswitchedForThisSb = [];
+      for (const [rbox, rpts] of directRemBoxPts.entries()) {
+        if (attachedDirectRemBoxes.has(rbox)) continue;
+        const matchHere = rpts.some(up => {
+          const c = st.circuits.find(x => x.id === up.circuitId);
+          return c && c.endBoard === bn;
+        }) || idx === sbNames.length - 1;
+        if (matchHere) {
+          unswitchedForThisSb.push([rbox, rpts]);
+          attachedDirectRemBoxes.add(rbox);
+        }
+      }
+
+      const sbControls = st.controls.filter(ct => ct.status !== 'Removed' && der.ctrlCalc[ct.name]?.sourceBoard === bn && cids.has(der.ctrlCalc[ct.name]?.effectiveCircuit));
+      const sbWays = (pd?.circuits || []).map(cid => st.circuits.find(c => c.id === cid)).filter(Boolean);
+
+      const usedPct = pd.recPlateM ? Math.min(100, Math.round((pd.usedM / pd.recPlateM) * 100)) : 0;
+      const barCol = pd.spareM < 0 ? 'bg-red-500' : pd.spareM === 0 ? 'bg-amber-500' : 'bg-emerald-500';
+      const sBadge = seriesShortBadge(pd.activeSeries);
+
+      const renderPtRow = (p) => {
+        const pc = der.planCalc[p.pointName];
+        const ckt = st.circuits.find(c => c.id === p.circuitId);
+        const cd = der.circuitsDerived[p.circuitId];
+        const dot = cd?.supplyBucket === 'Inverter' ? 'bg-emerald-400' : 'bg-blue-400';
+        return `
+          <div class="flex items-center justify-between gap-1 py-0.5 px-1 rounded hover:bg-[var(--surface2)]">
+            <button data-edit-pt="${escAttr(p.pointName)}" class="open-editpt-btn flex items-center gap-1.5 min-w-0 text-left flex-1 cursor-pointer" title="${escAttr(p.pointName + ' · ' + p.preset + ' · ' + (ckt?.way || ''))}">
+              <span class="w-1.5 h-1.5 rounded-full ${dot} shrink-0"></span>
+              <span class="truncate">${esc(p.equipment || p.spotLabel || p.preset)}</span>
+            </button>
+            <div class="flex items-center gap-1 shrink-0">
+              ${!pc.isOnBoardSocket ? `
+                <input type="number" step="0.1" min="0" value="${round2((p.distMm || 0) / 1000)}" data-pt-dist="${escAttr(p.pointName)}"
+                  class="pt-dist-inp w-11 px-1 py-0.2 rounded border border-[var(--border)] bg-[var(--surface)] font-mono tnum text-right text-[11px]" title="Wire run from SB to fixture (m)" />
+              ` : `
+                <button data-mkrem-pt="${escAttr(p.pointName)}" class="open-mkrem-btn px-1 py-0.2 rounded border border-[var(--border)] bg-[var(--surface)] hover:border-blue-500 text-[10px] font-mono cursor-pointer" title="Move ${p.pointName} into a Remote Socket Box">↗</button>
+              `}
+              <span class="font-mono tnum text-[11px] text-[var(--muted)] w-10 text-right">${pc.totalWatts}W</span>
+            </div>
+          </div>
+        `;
+      };
+
+      return `
+        <div class="flex items-start gap-2 shrink-0">
+          <!-- Incoming Trunk Connector -->
+          <div class="shrink-0 flex flex-col items-center pt-5 px-0.5">
+            <div class="text-[10px] font-mono text-[var(--muted)] mb-0.5 max-w-[90px] truncate">${esc(hopFrom)} →</div>
+            <div class="flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border ${isHopVerified ? 'border-blue-500/80 bg-[var(--surface)]' : 'border-dashed border-[var(--border)] bg-[var(--surface)]'}">
+              <input type="number" step="0.1" min="0" value="${hopLenM}" data-hop-from="${escAttr(hopFrom)}" data-hop-to="${escAttr(bn)}"
+                class="trunk-hop-inp w-11 font-mono tnum text-center bg-transparent font-semibold text-xs outline-none" title="${isHopVerified ? 'Verified Trunk_Hops length (m)' : 'Edit to log verified Trunk_Hops (m)'}" />
+              <span class="text-[10px] font-mono text-[var(--muted)]">m</span>
+            </div>
+            <div class="flex items-center w-20 my-1">
+              <div class="h-0.5 flex-1 ${isHopVerified ? 'bg-blue-500' : 'border-t border-dashed border-blue-400/70'}"></div>
+              <div class="text-blue-500 text-[10px] leading-none">▶</div>
+            </div>
+            <div class="text-[9px] font-mono text-[var(--muted)]">${isHopVerified ? 'Trunk_Hops' : 'Est. trunk'}</div>
+          </div>
+
+          <!-- Switchboard Card -->
+          <div class="w-72 rounded-xl border border-[var(--border)] bg-[var(--bg)] overflow-hidden shadow-sm">
+            <!-- Micro Plate Capacity Bar -->
+            <div class="h-1 w-full bg-[var(--surface2)]">
+              <div class="h-full ${barCol}" style="width:${usedPct}%"></div>
+            </div>
+            <div class="p-2.5 space-y-2">
+              <div class="flex items-start justify-between gap-1">
+                <div class="min-w-0">
+                  <button data-jump-plate="${escAttr(bn)}" class="jump-plate-btn font-mono font-bold text-sm truncate hover:text-blue-400 cursor-pointer block max-w-full text-left" title="Open ${bn} in Plate Slot Designer">${esc(bn)}</button>
+                  <div class="flex items-center gap-1.5 mt-0.5 text-[11px] font-mono tnum text-[var(--muted)]">
+                    <span>${pd.usedM}/${pd.recPlateM}M (${pd.spareM} sp) · ${pl.heightMm ? pl.heightMm + 'mm' : 'TBD'}</span>
+                    <span class="inline-flex items-center gap-1 px-1 py-0.2 rounded card2 text-[10px] shrink-0" title="${escAttr(pd.activeSeries)}">
+                      <span class="w-1.5 h-1.5 rounded-full border border-slate-500/40" style="background:${sBadge.dot}"></span>${sBadge.code}
+                    </span>
+                  </div>
+                </div>
+                <div class="flex items-center gap-0.5 shrink-0">
+                  <button data-split-sb="${escAttr(bn)}" class="open-split-btn btn-ghost text-xs px-1.5 py-0.5" title="Split board (Chain / Y-Branch / New Circuit)">✂</button>
+                  <button data-addpt-sb="${escAttr(bn)}" class="open-addpt-btn btn-ghost text-xs px-1.5 py-0.5" title="Add point/module on ${bn}">+</button>
+                  <button data-edit-sb="${escAttr(bn)}" class="open-editsb-btn btn-ghost text-xs px-1.5 py-0.5" title="Edit board, Series, or archive">✎</button>
+                </div>
+              </div>
+
+              <div class="flex flex-wrap items-center gap-1">
+                ${sbWays.map(c => {
+                  const cd = der.circuitsDerived[c.id];
+                  const inRoute = cids.has(c.id);
+                  const col = cd.supplyBucket === 'Inverter'
+                    ? (inRoute ? 'border-emerald-500/50 text-emerald-400 bg-emerald-500/10' : 'border-[var(--border)] text-emerald-400/60')
+                    : (inRoute ? 'border-blue-500/50 text-blue-400 bg-blue-500/10' : 'border-[var(--border)] text-blue-400/60');
+                  return `<span class="px-1.5 py-0.2 rounded border text-[10px] font-mono ${col}">${c.way} ${cd.token}</span>`;
+                }).join('')}
+                ${pd.invMainsWarn ? `<span class="text-[10px] text-amber-400 font-medium" title="Keep Inverter and Mains Neutrals separate">⚠️ Inv+M</span>` : ''}
+                ${pd.mixedPhasesWarn ? `<span class="text-[10px] text-amber-400 font-medium" title="Mixed 415V phases in box">⚠️ 415V</span>` : ''}
+                ${pd.arteor9MWarn ? `<span class="text-[10px] text-amber-400 font-medium" title="Arteor has no 9M plate">⚠️ 9M</span>` : ''}
+              </div>
+
+              <div class="pt-1.5 border-t border-[var(--border)]/70 space-y-0.5">
+                ${localPoints.length === 0
+                  ? `<div class="text-[11px] text-[var(--muted)] italic">Master switches for remote boxes ▸</div>`
+                  : localPoints.map(renderPtRow).join('')}
+              </div>
+
+              ${otherRoutePoints.length > 0 ? `
+                <details class="pt-1 border-t border-dashed border-[var(--border)]/70 text-[11px]">
+                  <summary class="text-[var(--muted)] cursor-pointer hover:text-[var(--fg)] select-none">+ ${otherRoutePoints.length} pt${otherRoutePoints.length === 1 ? '' : 's'} on other routes</summary>
+                  <div class="mt-1 space-y-0.5 opacity-80">
+                    ${otherRoutePoints.map(renderPtRow).join('')}
+                  </div>
+                </details>
+              ` : ''}
+            </div>
+          </div>
+
+          <!-- Branching Remote Socket Boxes (Switched + Unswitched) & Controls -->
+          ${(remMap.size > 0 || unswitchedForThisSb.length > 0 || sbControls.length > 0) ? `
+            <div class="flex flex-col gap-2">
+              ${Array.from(remMap.entries()).map(([rbox, rpts]) => renderRemoteBoxCard(rbox, rpts, false)).join('')}
+              ${unswitchedForThisSb.map(([rbox, rpts]) => renderRemoteBoxCard(rbox, rpts, true)).join('')}
+              ${sbControls.map(ct => `
+                <div class="flex items-start gap-1.5">
+                  <div class="shrink-0 flex flex-col items-center pt-3">
+                    <div class="flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border border-amber-500/40 bg-[var(--surface)]">
+                      <input type="number" step="0.1" min="0" value="${round2((ct.linkDistMm || 0) / 1000)}" data-ctrl-dist="${escAttr(ct.name)}"
+                        class="ctrl-dist-inp w-10 font-mono tnum text-center bg-transparent font-semibold text-[11px] outline-none" />
+                      <span class="text-[10px] font-mono text-[var(--muted)]">m</span>
+                    </div>
+                    <div class="flex items-center w-14 my-0.5">
+                      <div class="flex-1 border-t-2 border-dashed border-amber-500/60"></div>
+                      <div class="text-amber-500 text-[10px] leading-none">▸</div>
+                    </div>
+                    <span class="text-[9px] font-mono text-[var(--muted)]">Controls!J</span>
+                  </div>
+                  <button data-edit-ctrl="${escAttr(ct.name)}" class="open-editctrl-btn w-56 text-left rounded-xl border border-dashed border-amber-500/40 bg-amber-500/5 hover:border-amber-500 p-2 space-y-0.5 cursor-pointer transition">
+                    <div class="font-mono font-semibold text-xs truncate">${esc(ct.hostBoard)}</div>
+                    <div class="text-[11px] text-[var(--muted)] truncate">${esc(ct.action)} → ${esc(ct.controlsPoint)}</div>
+                  </button>
+                </div>
+              `).join('')}
+            </div>
+          ` : ''}
+        </div>
+      `;
+    }).join('');
+
+    // Fallback: if a route had NO switchboards (rare, only unswitched remote boxes)
+    const orphanRemHtml = Array.from(directRemBoxPts.entries())
+      .filter(([rbox]) => !attachedDirectRemBoxes.has(rbox))
+      .map(([rbox, rpts]) => renderRemoteBoxCard(rbox, rpts, true))
+      .join('');
+
+    const supplyClasses = Object.keys(st.lists.supplyClasses).filter(k => !k.includes('Feeder'));
+
+    return `
+      <!-- Clean Route Header & Conduit Fill Strip -->
+      <div class="card rounded-xl p-3 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+        <div class="flex flex-wrap items-center gap-2 min-w-0">
+          <!-- Step Prev / Next -->
+          <div class="inline-flex rounded-lg border border-[var(--border)] overflow-hidden shrink-0">
+            <button id="btnPrevRoute" ${activeIdx <= 0 ? 'disabled' : ''} class="px-2 py-1 text-xs hover:bg-[var(--surface2)] disabled:opacity-30 cursor-pointer" title="Previous route">◀</button>
+            <button id="btnNextRoute" ${activeIdx < 0 || activeIdx >= filtered.length - 1 ? 'disabled' : ''} class="px-2 py-1 text-xs border-l border-[var(--border)] hover:bg-[var(--surface2)] disabled:opacity-30 cursor-pointer" title="Next route">▶</button>
+          </div>
+
+          <!-- Inline Click-to-Edit Route Title -->
+          ${UI.editingRouteTitle ? `
+            <div class="flex items-center gap-1.5 min-w-0">
+              <input id="activeGroupNameInp" type="text" value="${escAttr(group.key)}" class="inp font-semibold text-sm w-64" />
+              <button id="btnRenameGroupSave" class="btn-primary text-xs py-1">Save</button>
+              <button id="btnRenameGroupCancel" class="btn-ghost text-xs py-1">Cancel</button>
+            </div>
+          ` : `
+            <button id="btnStartRenameGroup" class="group flex items-center gap-1.5 text-left min-w-0 cursor-pointer rounded-lg px-1.5 py-0.5 hover:bg-[var(--surface2)]" title="Click to rename Conduit / Route Group (Circuits!AF)">
+              <span class="font-bold text-sm truncate">${esc(group.key)}</span>
+              <span class="text-[11px] text-[var(--muted)] opacity-0 group-hover:opacity-100 transition">✎</span>
+            </button>
+          `}
+
+          <span class="px-2 py-0.5 rounded-full text-[10px] font-mono ${
+            group.source === 'Hop-verified' ? 'bg-emerald-500/15 text-emerald-400' : 'card2 text-[var(--muted)]'
+          }">${group.source}</span>
+
+          <button id="btnNewCircuitOnRoute" class="btn text-xs py-1 text-blue-400 border-blue-500/40">+ Circuit</button>
+
+          ${sameDbOthers.length ? `
+            <div class="relative">
+              <button id="btnRouteMore" class="btn text-xs py-1 px-2" title="Merge another ${group.originDb} route into this conduit">Merge ▾</button>
+              <div id="routeMergePop" class="hidden popover absolute left-0 mt-1 w-72 rounded-xl p-2.5 z-40 space-y-2 text-xs">
+                <div class="font-semibold">Merge ${group.originDb} Route Into This Pipe</div>
+                <select id="mergeGroupSel" class="inp w-full text-xs">
+                  <option value="">Choose route to absorb…</option>
+                  ${sameDbOthers.map(o => `<option value="${escAttr(o.key)}">${esc(o.key)} (${o.circuits.length}c)</option>`).join('')}
+                </select>
+                <button id="btnMergeGroup" class="btn-primary w-full text-xs py-1">Merge Routes</button>
+              </div>
+            </div>
+          ` : ''}
+        </div>
+
+        <!-- Clean IS 732 Conduit Meter -->
+        <div class="xl:w-80 shrink-0 space-y-1">
+          <div class="flex items-center justify-between gap-2 text-xs">
+            <span class="font-semibold">${esc(group.recPipe)}</span>
+            <span class="font-mono tnum text-[11px] text-[var(--muted)]">${group.peakWires}w · ${group.conduitM}m · ${fmtRs(group.pipeCost)}</span>
+          </div>
+          <div class="relative h-2 w-full rounded-full card2 overflow-hidden">
+            <div class="h-full rounded-full transition-all" style="width:${fillPct}%; background:${fillColor};"></div>
+            <div class="absolute top-0 bottom-0 w-0.5 bg-white/80" style="left:40%;" title="IS 732 40% max fill limit"></div>
+          </div>
+          <div class="flex items-center justify-between text-[10px] font-mono tnum text-[var(--muted)]">
+            <span>Fill <strong class="text-[var(--fg)]">${group.fillPct}%</strong> / 40% (${group.peakArea} mm²)</span>
+            <span class="${group.supplyNote.includes('⚠️') ? 'text-amber-400 font-semibold' : ''}">${group.supplyNote}</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Visual Interactive Route Topology -->
+      <div class="card rounded-xl p-3 space-y-2">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <span class="text-xs font-semibold text-[var(--muted)] uppercase tracking-wider">Route Topology</span>
+          <span class="text-[11px] text-[var(--muted)]">Click point to edit/flip supply · Click board title for Plate Designer · <code class="font-mono">↗</code> Remote · <code class="font-mono">✂</code> Split</span>
+        </div>
+        <div class="w-full overflow-x-auto pb-1.5">
+          <div class="flex items-start gap-2 min-w-max py-1">
+            <div class="shrink-0 w-20 rounded-xl border-2 border-blue-500/80 bg-[var(--bg)] p-2 text-center self-start mt-4">
+              <div class="font-mono font-bold text-sm text-blue-400">${group.originDb}</div>
+              <div class="text-[10px] text-[var(--muted)]">${group.floor}</div>
+              <div class="mt-1 font-mono tnum text-[11px]">${group.circuits.length} ckt</div>
+            </div>
+            ${boardCardsHtml}
+            ${orphanRemHtml}
+          </div>
+        </div>
+      </div>
+
+      <!-- Spacious Circuits Table -->
+      <div class="card rounded-xl overflow-hidden">
+        <div class="px-3 py-2 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
+          <span class="font-semibold text-xs uppercase tracking-wider text-[var(--muted)]">Circuits (${group.circuits.length})</span>
+          <span class="font-mono tnum text-xs text-[var(--muted)]">Conn ${(group.connW / 1000).toFixed(2)} kW → <strong class="text-[var(--fg)]">${(group.realW / 1000).toFixed(2)} kW Realistic</strong></span>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr class="border-b border-[var(--border)] text-[var(--muted)] bg-[var(--surface2)]/50 text-[11px]">
+                <th class="py-2 px-3">Way &amp; Circuit</th>
+                <th class="py-2 px-2">Supply &amp; Spec</th>
+                <th class="py-2 px-2">Phase</th>
+                <th class="py-2 px-2 text-right">Pts · Conn</th>
+                <th class="py-2 px-2">Realistic W</th>
+                <th class="py-2 px-3">Notes</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-[var(--border)]/70">
+              ${group.circuits.map(c => {
+                const cd = der.circuitsDerived[c.id];
+                const diff = cd.connectedW - cd.activeRealisticW;
+                const isInv = cd.supplyBucket === 'Inverter';
+                return `
+                  <tr class="hover:bg-[var(--surface2)]/30">
+                    <td class="py-2 px-3 align-top">
+                      <div class="flex items-center gap-1.5">
+                        <span class="w-1.5 h-1.5 rounded-full ${isInv ? 'bg-emerald-400' : 'bg-blue-400'}"></span>
+                        <span class="font-mono font-bold">${esc(c.way)}</span>
+                        <button data-edit-ckt="${escAttr(c.way)}" class="open-editckt-btn btn-ghost text-[11px] px-1 py-0" title="Rename Circuit ID, Wire/Prot Overrides, or Archive">⚙</button>
+                      </div>
+                      <div class="text-[11px] text-[var(--muted)] max-w-[220px] truncate mt-0.5" title="${escAttr(c.id)}">${esc(c.id.split(' · ')[1] || c.id)}</div>
+                      ${cd.alerts.map(a => `<div class="text-[11px] mt-0.5 ${a.level === 'error' ? 'text-red-400' : 'text-amber-400'}">${esc(a.msg)}</div>`).join('')}
+                    </td>
+                    <td class="py-2 px-2 align-top space-y-1">
+                      <select data-ckt-supply="${escAttr(c.way)}" class="ckt-supply-sel inp text-[11px] py-1 w-44">
+                        ${supplyClasses.map(sc => `<option value="${escAttr(sc)}" ${c.supplyClass === sc ? 'selected' : ''}>${esc(sc)}</option>`).join('')}
+                      </select>
+                      <div class="font-mono text-[10px] text-[var(--muted)] whitespace-nowrap">${cd.activeWire}/${cd.activeEarth}mm² · ${esc(cd.activeProt.replace(' (B)', ''))} ${cd.activeRating}A</div>
+                    </td>
+                    <td class="py-2 px-2 align-top">
+                      <div class="inline-flex rounded-md border border-[var(--border)] overflow-hidden">
+                        ${[['R','bg-red-600'],['Y','bg-amber-500'],['B','bg-blue-600']].map(([ph, bg]) => `
+                          <button data-ckt-ph="${escAttr(c.way)}" data-ph="${ph}" class="ckt-ph-btn px-2 py-0.5 font-mono text-[11px] cursor-pointer ${
+                            c.phase === ph ? `${bg} text-white font-bold` : 'bg-[var(--bg)] text-[var(--muted)] hover:bg-[var(--surface2)]'
+                          }">${ph}</button>
+                        `).join('')}
+                      </div>
+                    </td>
+                    <td class="py-2 px-2 align-top text-right font-mono tnum whitespace-nowrap">
+                      <div class="font-semibold">${cd.connectedW.toLocaleString()}W</div>
+                      <div class="text-[10px] text-[var(--muted)]">${cd.pointsCount} pt${cd.pointsCount === 1 ? '' : 's'}</div>
+                    </td>
+                    <td class="py-2 px-2 align-top">
+                      <div class="flex items-center gap-1.5">
+                        <input type="number" step="50" min="0" placeholder="${cd.connectedW}" value="${c.realisticOverride ?? ''}" data-ckt-real="${escAttr(c.way)}"
+                          class="ckt-real-inp inp w-20 font-mono tnum text-right text-xs py-1" />
+                        ${diff !== 0 ? `<span class="font-mono tnum text-[10px] ${diff > 0 ? 'text-emerald-400' : 'text-amber-400'}">${diff > 0 ? '−' + diff : '+' + Math.abs(diff)}</span>` : ''}
+                      </div>
+                    </td>
+                    <td class="py-2 px-3 align-top">
+                      <input type="text" value="${escAttr(c.notes)}" data-ckt-note="${escAttr(c.way)}" class="ckt-note-inp inp w-full min-w-[140px] text-xs py-1" placeholder="Engineering note…" />
+                    </td>
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  }
+
+  function wireActiveRouteEvents(group, filtered, activeIdx) {
+    document.getElementById('btnPrevRoute')?.addEventListener('click', () => {
+      if (activeIdx > 0) { UI.selectedRouteKey = filtered[activeIdx - 1].key; UI.editingRouteTitle = false; updateRoutesContent(); }
+    });
+    document.getElementById('btnNextRoute')?.addEventListener('click', () => {
+      if (activeIdx >= 0 && activeIdx < filtered.length - 1) { UI.selectedRouteKey = filtered[activeIdx + 1].key; UI.editingRouteTitle = false; updateRoutesContent(); }
+    });
+
+    // Inline click-to-edit route title (atomic assign_route_group!)
+    document.getElementById('btnStartRenameGroup')?.addEventListener('click', () => {
+      UI.editingRouteTitle = true;
+      updateRoutesContent();
+      const inp = document.getElementById('activeGroupNameInp');
+      if (inp) { inp.focus(); inp.select(); }
+    });
+    const commitRename = async () => {
+      const newName = document.getElementById('activeGroupNameInp')?.value.trim();
+      UI.editingRouteTitle = false;
+      if (!newName || newName === group.key) { updateRoutesContent(); return; }
+      UI.selectedRouteKey = newName;
+      await mutate('assign_route_group', { circuitWays: group.circuits.map(c => c.way), targetGroup: newName }, `Renamed route to "${newName}"`);
+    };
+    document.getElementById('btnRenameGroupSave')?.addEventListener('click', commitRename);
+    document.getElementById('btnRenameGroupCancel')?.addEventListener('click', () => { UI.editingRouteTitle = false; updateRoutesContent(); });
+    document.getElementById('activeGroupNameInp')?.addEventListener('keydown', e => {
+      if (e.key === 'Enter') commitRename();
+      if (e.key === 'Escape') { UI.editingRouteTitle = false; updateRoutesContent(); }
+    });
+
+    // Merge popover (atomic assign_route_group!)
+    document.getElementById('btnRouteMore')?.addEventListener('click', e => {
+      e.stopPropagation();
+      document.getElementById('routeMergePop')?.classList.toggle('hidden');
+    });
+    document.getElementById('btnMergeGroup')?.addEventListener('click', async () => {
+      const src = document.getElementById('mergeGroupSel')?.value;
+      if (!src) return;
+      const srcGroup = buildRouteGroups().find(g => g.key === src);
+      if (!srcGroup) return;
+      const allWays = [...group.circuits, ...srcGroup.circuits].map(c => c.way);
+      await mutate('assign_route_group', { circuitWays: allWays, targetGroup: group.key }, `Merged "${src}" into "${group.key}"`);
+    });
+
+    document.getElementById('btnNewCircuitOnRoute')?.addEventListener('click', () => openNewCircuitModal(group));
+
+    // Inline trunk hop edit — Bug #3 FIXED: atomic upsert_route_hop matches each circuit's real hop!
+    document.querySelectorAll('.trunk-hop-inp').forEach(inp => {
+      inp.addEventListener('change', async e => {
+        const lenM = parseFloat(e.target.value);
+        if (isNaN(lenM) || lenM < 0) return;
+        const from = e.target.dataset.hopFrom, to = e.target.dataset.hopTo;
+        const der = UI.data.derived;
+        const targetCkts = group.circuits.filter(c => (der.circuitsDerived[c.id]?.boardsTouched || []).includes(to));
+        const ways = (targetCkts.length ? targetCkts : group.circuits).map(c => c.way);
+        await mutate('upsert_route_hop', { circuitWays: ways, fromPlace: from, toPlace: to, lengthM: lenM, conduitGroup: group.key }, `Updated hop ${from}→${to} = ${lenM}m`);
+      });
+    });
+
+    document.querySelectorAll('.pt-dist-inp').forEach(inp => {
+      inp.addEventListener('change', e => {
+        const v = parseFloat(e.target.value);
+        if (isNaN(v) || v < 0) return;
+        mutate('update_point', { pointName: e.target.dataset.ptDist, patch: { distM: v } }, `Updated ${e.target.dataset.ptDist} = ${v}m`);
+      });
+    });
+
+    document.querySelectorAll('.rbox-dist-inp').forEach(inp => {
+      inp.addEventListener('change', async e => {
+        const v = parseFloat(e.target.value);
+        if (isNaN(v) || v < 0) return;
+        const pts = e.target.dataset.rboxPts.split(',').filter(Boolean);
+        try {
+          let last = null;
+          for (const pn of pts) last = await apiPost('/api/mutate', { action: 'update_point', params: { pointName: pn, patch: { distM: v } } });
+          if (last) { UI.data = last.payload; renderAll(); showToast(`Updated remote drop = ${v}m`); }
+        } catch (err) { showToast(err.message, 'err'); }
+      });
+    });
+
+    document.querySelectorAll('.ctrl-dist-inp').forEach(inp => {
+      inp.addEventListener('change', e => {
+        const v = parseFloat(e.target.value);
+        if (isNaN(v) || v < 0) return;
+        mutate('update_control', { controlName: e.target.dataset.ctrlDist, patch: { linkDistMm: Math.round(v * 1000) } }, `Updated control link = ${v}m`);
+      });
+    });
+
+    document.querySelectorAll('.ckt-supply-sel').forEach(sel => {
+      sel.addEventListener('change', e => mutate('update_circuit', { circuitKey: e.target.dataset.cktSupply, patch: { supplyClass: e.target.value } }, `Updated ${e.target.dataset.cktSupply} supply`));
+    });
+    document.querySelectorAll('.ckt-ph-btn').forEach(b => {
+      b.addEventListener('click', () => mutate('update_circuit', { circuitKey: b.dataset.cktPh, patch: { phase: b.dataset.ph } }, `${b.dataset.cktPh} → Phase ${b.dataset.ph}`));
+    });
+    document.querySelectorAll('.ckt-real-inp').forEach(inp => {
+      inp.addEventListener('change', e => {
+        const raw = e.target.value.trim();
+        const val = raw === '' ? null : Math.max(0, Math.round(Number(raw)));
+        mutate('update_circuit', { circuitKey: e.target.dataset.cktReal, patch: { realisticOverride: val } }, `Updated ${e.target.dataset.cktReal} realistic W`);
+      });
+    });
+    document.querySelectorAll('.ckt-note-inp').forEach(inp => {
+      inp.addEventListener('change', e => mutate('update_circuit', { circuitKey: e.target.dataset.cktNote, patch: { notes: e.target.value } }));
+    });
+
+    document.querySelectorAll('.jump-plate-btn').forEach(b => b.addEventListener('click', () => jumpToPlateBoard(b.dataset.jumpPlate)));
+    document.querySelectorAll('.open-split-btn').forEach(b => b.addEventListener('click', () => openSplitBoardModal(b.dataset.splitSb)));
+    document.querySelectorAll('.open-mkrem-btn').forEach(b => b.addEventListener('click', () => openMakeRemoteModal(b.dataset.mkremPt)));
+    document.querySelectorAll('.open-editpt-btn').forEach(b => b.addEventListener('click', () => openEditPointModal(b.dataset.editPt)));
+    document.querySelectorAll('.open-addpt-btn').forEach(b => b.addEventListener('click', () => openAddPointModal(b.dataset.addptSb)));
+    document.querySelectorAll('.open-editsb-btn').forEach(b => b.addEventListener('click', () => openEditBoardModal(b.dataset.editSb)));
+    document.querySelectorAll('.open-editckt-btn').forEach(b => b.addEventListener('click', () => openEditCircuitModal(b.dataset.editCkt)));
+    document.querySelectorAll('.open-editctrl-btn').forEach(b => b.addEventListener('click', () => openEditControlModal(b.dataset.editCtrl)));
+  }
+
+  // =========================================================================
+  // WORKBENCH 2: VISUAL PLATE SLOT DESIGNER (v7.3 Series Finishes + Multi-Row + Grouped Units)
+  // =========================================================================
+  function getFilteredBoards() {
+    const st = UI.data.state;
+    const der = UI.data.derived;
+    const q = UI.plateSearch.trim().toLowerCase();
+    return st.places.filter(p => {
+      if (p.status === 'Removed') return false;
+      if (p.kind !== 'Switchboard' && p.kind !== 'Remote Socket Box') return false;
+      const pd = der.placesDerived[p.name];
+      if (UI.plateFloor !== 'ALL' && pd.floor !== UI.plateFloor) return false;
+      if (UI.plateQuickFilter === 'ZERO_SPARE' && pd.spareM > 0) return false;
+      if (UI.plateQuickFilter === 'INV_MAINS' && !pd.invMainsWarn) return false;
+      if (UI.plateQuickFilter === 'ALERTS' && !(pd.alerts && pd.alerts.length)) return false;
+      if (q && !p.name.toLowerCase().includes(q) && !p.desc.toLowerCase().includes(q) && !(pd.activeSeries || '').toLowerCase().includes(q)) return false;
+      return true;
+    }).sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  // Group switch + socket half-tiles for the same on-board point into 1 physical unit (fixes dead ◀ ▶!)
+  function groupBoardModules(mods) {
+    const units = [];
+    const byKey = new Map();
+    for (const m of mods) {
+      const k = m.groupKey || (m.kind === 'control' ? `ctrl:${m.controlName}` : m.pointName);
+      if (byKey.has(k)) {
+        const u = byKey.get(k);
+        u.parts.push(m);
+        u.widthM += m.widthM;
+        u.unitPrice += (m.unitPrice || 0);
+        if (m.catNo && !u.catNos.includes(m.catNo)) u.catNos.push(m.catNo);
+      } else {
+        const u = {
+          groupKey: k,
+          kind: m.kind === 'control' ? 'control' : 'point',
+          pointName: m.pointName || '',
+          controlName: m.controlName || '',
+          widthM: m.widthM,
+          label: m.label,
+          way: m.way,
+          supply: m.supply,
+          watts: m.watts,
+          isRemote: m.isRemote,
+          remoteBox: m.remoteBox,
+          switchedFrom: m.switchedFrom,
+          rawSlot: m.rawSlot,
+          unitPrice: m.unitPrice || 0,
+          catNos: m.catNo ? [m.catNo] : [],
+          parts: [m],
+        };
+        byKey.set(k, u);
+        units.push(u);
+      }
+    }
+    return units;
+  }
+
+  function renderDeviceGlyphSvg(part) {
+    const dev = (part.device || '').toLowerCase();
+    const isSock = part.kind === 'point_socket' || part.kind === 'remote_socket' || dev.includes('socket');
+    if (dev.includes('usb')) {
+      return `
+        <svg viewBox="0 0 40 40" class="w-9 h-9">
+          <rect x="6" y="4" width="28" height="32" rx="4" fill="none" stroke="currentColor" stroke-width="1.8" opacity="0.55"/>
+          <rect x="14" y="12" width="12" height="5" rx="2.5" fill="currentColor" opacity="0.85"/>
+          <rect x="14" y="23" width="12" height="5" rx="2.5" fill="currentColor" opacity="0.85"/>
+        </svg>`;
+    }
+    if (dev.includes('dimmer')) {
+      return `
+        <svg viewBox="0 0 36 40" class="w-8 h-9">
+          <rect x="6" y="4" width="24" height="32" rx="4" fill="none" stroke="currentColor" stroke-width="1.8" opacity="0.55"/>
+          <circle cx="18" cy="20" r="7" fill="none" stroke="currentColor" stroke-width="2" opacity="0.85"/>
+          <line x1="18" y1="20" x2="22" y2="15" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+        </svg>`;
+    }
+    if (dev.includes('fan') || dev.includes('regulator')) {
+      return `
+        <svg viewBox="0 0 36 40" class="w-8 h-9">
+          <rect x="6" y="4" width="24" height="32" rx="4" fill="none" stroke="currentColor" stroke-width="1.8" opacity="0.55"/>
+          <circle cx="18" cy="21" r="6" fill="none" stroke="currentColor" stroke-width="1.8" opacity="0.85"/>
+          <circle cx="12" cy="11" r="1.2" fill="currentColor"/><circle cx="18" cy="9.5" r="1.2" fill="currentColor"/><circle cx="24" cy="11" r="1.2" fill="currentColor"/>
+        </svg>`;
+    }
+    if (isSock) {
+      return `
+        <svg viewBox="0 0 44 40" class="w-10 h-9">
+          <rect x="4" y="4" width="36" height="32" rx="5" fill="none" stroke="currentColor" stroke-width="1.8" opacity="0.55"/>
+          <circle cx="22" cy="13" r="2.7" fill="currentColor" opacity="0.85"/>
+          <circle cx="14" cy="25" r="2.6" fill="currentColor" opacity="0.85"/>
+          <circle cx="30" cy="25" r="2.6" fill="currentColor" opacity="0.85"/>
+        </svg>`;
+    }
+    // Standard / DP / 2-Way Switch Rocker
+    return `
+      <svg viewBox="0 0 32 40" class="w-7 h-9">
+        <rect x="6" y="4" width="20" height="32" rx="3.5" fill="none" stroke="currentColor" stroke-width="1.8" opacity="0.55"/>
+        <rect x="11" y="10" width="10" height="20" rx="2" fill="currentColor" opacity="0.22"/>
+        <line x1="13" y1="24" x2="19" y2="24" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" opacity="0.75"/>
+      </svg>`;
+  }
+
+  function splitIntoPlateRows(units, plateM) {
+    const rowCap = plateM === 12 ? 6 : plateM === 16 ? 8 : plateM === 18 ? 6 : Math.max(plateM, 1);
+    const numRows = plateM === 12 ? 2 : plateM === 16 ? 2 : plateM === 18 ? 3 : 1;
+    if (numRows === 1) {
+      const used = units.reduce((s, u) => s + u.widthM, 0);
+      return [{ label: `${plateM}M Frame`, items: units.map((u, idx) => ({ ...u, uIdx: idx })), spare: Math.max(0, plateM - used) }];
+    }
+    // Check if greedy whole-unit packing overflows any row (e.g. five 3M combos = 15M in 2x8M!)
+    const packWhole = () => {
+      const rows = Array.from({ length: numRows }, (_, i) => ({ label: `Row ${i + 1} · ${rowCap}M`, items: [], used: 0 }));
+      let r = 0;
+      for (let idx = 0; idx < units.length; idx++) {
+        const u = units[idx];
+        if (r < numRows - 1 && rows[r].used > 0 && rows[r].used + u.widthM > rowCap) r++;
+        rows[r].items.push({ ...u, uIdx: idx });
+        rows[r].used += u.widthM;
+      }
+      return rows;
+    };
+    let rows = packWhole();
+    if (rows.some(row => row.used > rowCap)) {
+      // Split switch + socket parts across the row boundary so every physical row obeys <= rowCap
+      rows = Array.from({ length: numRows }, (_, i) => ({ label: `Row ${i + 1} · ${rowCap}M`, items: [], used: 0 }));
+      let r = 0;
+      for (let idx = 0; idx < units.length; idx++) {
+        const u = units[idx];
+        const remSpace = rowCap - rows[r].used;
+        if (u.widthM <= remSpace) {
+          rows[r].items.push({ ...u, uIdx: idx });
+          rows[r].used += u.widthM;
+        } else if (r < numRows - 1 && u.parts.length === 2 && u.parts[0].widthM <= remSpace) {
+          // Place switch on end of current row and socket on start of next row (both bound to same uIdx!)
+          const [p1, p2] = u.parts;
+          rows[r].items.push({ ...u, uIdx: idx, widthM: p1.widthM, parts: [p1], unitPrice: p1.unitPrice || 0, catNos: p1.catNo ? [p1.catNo] : [], splitTag: '↳R' + (r + 2) });
+          rows[r].used += p1.widthM;
+          r++;
+          rows[r].items.push({ ...u, uIdx: idx, widthM: p2.widthM, parts: [p2], unitPrice: p2.unitPrice || 0, catNos: p2.catNo ? [p2.catNo] : [], splitTag: '↰R' + r });
+          rows[r].used += p2.widthM;
+        } else {
+          if (r < numRows - 1 && rows[r].used > 0) r++;
+          rows[r].items.push({ ...u, uIdx: idx });
+          rows[r].used += u.widthM;
+        }
+      }
+    }
+    return rows.map(row => ({ ...row, spare: Math.max(0, rowCap - row.used) }));
+  }
+
+  function renderPlateSidebarList(boards, activePl) {
+    const der = UI.data.derived;
+    const el = document.getElementById('plateListItems');
+    if (!el) return;
+    if (!boards.length) {
+      el.innerHTML = `<div class="p-4 text-center text-xs text-[var(--muted)]">No boards match filter.</div>`;
+      return;
+    }
+    el.innerHTML = boards.map(b => {
+      const pd = der.placesDerived[b.name];
+      const sel = activePl && b.name === activePl.name;
+      const sb = seriesShortBadge(pd.activeSeries);
+      return `
+        <button data-pbd="${escAttr(b.name)}" class="plate-pick-btn w-full text-left px-2.5 py-2 rounded-lg border cursor-pointer transition ${
+          sel ? 'border-blue-500/80 bg-blue-600/12' : 'border-transparent hover:bg-[var(--surface2)]'
+        }">
+          <div class="flex items-center justify-between gap-1">
+            <span class="flex items-center gap-1.5 min-w-0">
+              <span class="w-2 h-2 rounded-full border border-slate-500/50 shrink-0" style="background:${sb.dot}" title="${escAttr(pd.activeSeries)}"></span>
+              <span class="font-mono font-semibold text-xs truncate">${esc(b.name)}</span>
+            </span>
+            <span class="font-mono tnum text-[10px] px-1.5 py-0.2 rounded card2 ${pd.spareM <= 0 ? 'text-amber-400' : 'text-[var(--muted)]'}">${pd.usedM}/${pd.recPlateM}M</span>
+          </div>
+          <div class="flex items-center justify-between gap-1 text-[10px] text-[var(--muted)] mt-0.5 pl-3.5">
+            <span class="truncate">${b.kind === 'Remote Socket Box' ? '📦 ' : ''}${esc(b.desc)}</span>
+            ${pd.alerts.length ? '<span class="text-amber-400 shrink-0">⚠</span>' : ''}
+          </div>
+        </button>
+      `;
+    }).join('');
+
+    document.querySelectorAll('.plate-pick-btn').forEach(b => b.addEventListener('click', () => {
+      UI.selectedPlateBoard = b.dataset.pbd;
+      updatePlatesContent();
+    }));
+  }
+
+  function updatePlatesContent() {
+    const boards = getFilteredBoards();
+    let activePl = boards.find(b => b.name === UI.selectedPlateBoard) || boards[0] || null;
+    if (activePl) UI.selectedPlateBoard = activePl.name;
+
+    renderPlateSidebarList(boards, activePl);
+    const canvas = document.getElementById('plateCanvasPane');
+    if (!canvas) return;
+    canvas.innerHTML = activePl
+      ? renderActivePlateCanvas(activePl)
+      : '<div class="card rounded-xl p-8 text-center text-[var(--muted)]">Select a board to inspect its physical plate layout.</div>';
+    if (activePl) wirePlateCanvasEvents(activePl);
+  }
+
+  function renderPlatesWorkbench() {
+    const wb = document.getElementById('workbench');
+    wb.innerHTML = `
+      <div class="flex flex-col lg:flex-row gap-3 h-full min-h-0">
+        <!-- Left Board Picker (Focus-safe search!) -->
+        <aside class="w-full lg:w-72 shrink-0 card rounded-xl p-2.5 flex flex-col gap-2 max-h-[calc(100vh-76px)]">
+          <div class="grid grid-cols-3 gap-1">
+            ${['ALL', 'Floor 24', 'Floor 25'].map(fl => `
+              <button data-pfl="${fl}" class="pfl-btn py-1 rounded-md text-xs cursor-pointer ${
+                UI.plateFloor === fl ? 'bg-blue-600 text-white font-semibold' : 'card2 text-[var(--muted)] hover:text-[var(--fg)]'
+              }">${fl === 'ALL' ? 'All Flr' : fl.replace('Floor ', 'Flr ')}</button>
+            `).join('')}
+          </div>
+          <input id="plateSearchInp" type="text" value="${escAttr(UI.plateSearch)}" placeholder="Search board or finish…" class="inp text-xs" />
+          <div class="flex flex-wrap gap-1">
+            ${[['ALL','All'], ['ZERO_SPARE','0 Spare'], ['INV_MAINS','Inv+Mains'], ['ALERTS','Alerts']].map(([k, lbl]) => `
+              <button data-pqf="${k}" class="pqf-btn px-2 py-0.5 rounded-full text-[11px] border cursor-pointer transition ${
+                UI.plateQuickFilter === k ? 'border-blue-500/70 bg-blue-600/15 text-blue-400 font-medium' : 'border-[var(--border)] text-[var(--muted)] hover:text-[var(--fg)]'
+              }">${lbl}</button>
+            `).join('')}
+          </div>
+          <div id="plateListItems" class="flex-1 overflow-y-auto space-y-0.5 pr-0.5"></div>
+        </aside>
+
+        <!-- Right Visual Plate Canvas -->
+        <section id="plateCanvasPane" class="flex-1 min-w-0 space-y-3 overflow-y-auto pb-4"></section>
+      </div>
+    `;
+
+    document.querySelectorAll('.pfl-btn').forEach(b => b.addEventListener('click', () => { UI.plateFloor = b.dataset.pfl; renderPlatesWorkbench(); }));
+    document.querySelectorAll('.pqf-btn').forEach(b => b.addEventListener('click', () => { UI.plateQuickFilter = b.dataset.pqf; renderPlatesWorkbench(); }));
+    document.getElementById('plateSearchInp').addEventListener('input', e => {
+      UI.plateSearch = e.target.value;
+      updatePlatesContent(); // Preserves input focus!
+    });
+
+    updatePlatesContent();
+  }
+
+  function renderActivePlateCanvas(pl) {
+    const st = UI.data.state;
+    const der = UI.data.derived;
+    const pd = der.placesDerived[pl.name];
+    const units = groupBoardModules(pd.modules);
+    const plateM = pd.recPlateM || Math.max(pd.usedM, 2);
+    const plateRows = splitIntoPlateRows(units, plateM);
+    const themeCls = seriesThemeClass(pd.activeSeries);
+    const seriesOpts = (st.legrandCatalog?.seriesOptions || []).map(s => s.name);
+
+    return `
+      <!-- Board Header & Series / Plate Controls -->
+      <div class="card rounded-xl p-3 space-y-2.5">
+        <div class="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="font-mono font-bold text-base">${esc(pl.name)}</span>
+              <span class="px-2 py-0.5 rounded-full card2 font-mono text-[11px] text-[var(--muted)]">${pl.kind} · ${pd.floor} · ${pl.heightMm ? pl.heightMm + ' mm' : 'Height TBD'}</span>
+              <span class="px-2 py-0.5 rounded-full card2 font-mono tnum text-[11px]">${pd.usedM}M / <strong>${pd.recPlateM}M</strong> (${pd.spareM}M spare)</span>
+            </div>
+            <div class="text-xs text-[var(--muted)] mt-1 flex flex-wrap items-center gap-2">
+              <span>${esc(pl.desc)}</span>
+              <span class="font-mono tnum text-[11px] text-[var(--fg)]">
+                · Plate ${fmtRs(pd.plateOnlyCost)}${pd.plateCatNo ? ` (${pd.plateCatNo})` : ''} + GI ${fmtRs(pd.giBoxCost)} + Mechs ${fmtRs(pd.devicesCost)} = <strong>${fmtRs(pd.boardTotalCost)}</strong>
+              </span>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button id="btnPlateToRoute" class="btn text-xs" title="Jump to this board's route in Tab 1">Route ↗</button>
+            ${pl.kind === 'Switchboard' ? `<button id="btnPlateSplit" class="btn text-xs">✂ Split</button>` : ''}
+            <button id="btnPlateAddMod" class="btn-primary text-xs">+ Module</button>
+            <button id="btnPlateEditBoard" class="btn text-xs">✎ Edit</button>
+          </div>
+        </div>
+
+        <!-- Inline v7.3 Legrand Series Selector + Plate Override -->
+        <div class="pt-2 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div class="flex flex-wrap items-center gap-3">
+            <label class="flex items-center gap-1.5 text-[var(--muted)]">
+              <span>Legrand Series:</span>
+              <select id="plateSeriesSel" class="inp text-xs py-1">
+                <option value="" ${!pl.seriesOverride ? 'selected' : ''}>Auto (${esc(pd.defaultSeries)})</option>
+                ${seriesOpts.map(sn => `<option value="${escAttr(sn)}" ${pl.seriesOverride === sn ? 'selected' : ''}>${esc(sn)}</option>`).join('')}
+              </select>
+            </label>
+            <label class="flex items-center gap-1.5 text-[var(--muted)]">
+              <span>Plate Size:</span>
+              <select id="plateOverrideSel" class="inp text-xs font-mono py-1">
+                <option value="" ${!pl.plateOverride ? 'selected' : ''}>Auto (${pd.autoPlateM}M)</option>
+                ${[1,2,3,4,6,8,9,12,16,18].map(m => `<option value="${m}" ${pl.plateOverride === m ? 'selected' : ''}>${m}M</option>`).join('')}
+              </select>
+            </label>
+          </div>
+          <div class="flex flex-wrap items-center gap-1.5">
+            ${pd.alerts.map(a => `<span class="px-2 py-0.5 rounded-full text-[11px] font-medium ${a.level === 'error' ? 'bg-red-500/20 text-red-400' : 'bg-amber-500/15 text-amber-400'}">${esc(a.msg)}</span>`).join('')}
+          </div>
+        </div>
+      </div>
+
+      <!-- Authentic Multi-Row Physical Modular Plate Frame -->
+      <div class="card rounded-xl p-4 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--muted)]">
+          <span>Physical Left → Right Layout · <strong class="text-[var(--fg)]">${esc(pd.activeSeries || 'Modular Plate')}</strong> (drag tiles or use ◀ ▶ to save <code class="font-mono">Board Slot</code>)</span>
+          <span class="font-mono text-[11px]"><span class="text-emerald-400">■</span> Inverter · <span class="text-blue-400">■</span> Mains</span>
+        </div>
+
+        <div class="p-5 rounded-2xl border-[5px] ${themeCls} shadow-xl space-y-3 overflow-x-auto">
+          ${plateRows.map(row => `
+            <div class="space-y-1.5">
+              ${plateRows.length > 1 ? `<div class="text-[10px] font-mono opacity-70 uppercase tracking-wider">${row.label}</div>` : ''}
+              <div class="flex items-stretch gap-2 min-w-max">
+                ${row.items.map(u => {
+                  const uIdx = u.uIdx;
+                  const isInv = u.supply === 'Inverter';
+                  const topBar = isInv ? 'bg-emerald-500' : 'bg-blue-500';
+                  const widthCls = u.widthM === 1 ? 'w-28' : u.widthM === 2 ? 'w-44' : u.widthM === 3 ? 'w-60' : 'w-72';
+                  return `
+                    <div draggable="true" data-unit-idx="${uIdx}"
+                      class="slot-tile ${widthCls} shrink-0 rounded-xl border-2 mod-face overflow-hidden flex flex-col justify-between shadow-sm hover:ring-2 hover:ring-blue-500/70 transition">
+                      <div class="h-1.5 ${topBar}"></div>
+                      <div class="p-2 flex-1 flex flex-col justify-between gap-1.5">
+                        <div class="flex items-center justify-between gap-1 text-[10px] font-mono mod-sub whitespace-nowrap">
+                          <span>#${uIdx + 1}·${u.widthM}M${u.splitTag ? ` <span class="opacity-70">${u.splitTag}</span>` : ''}</span>
+                          <span class="${isInv ? 'text-emerald-400' : 'text-blue-400'} font-bold">${esc(u.way)}</span>
+                        </div>
+
+                        <!-- Tactile Faceplate Glyph(s) -->
+                        <div class="my-0.5 flex items-center justify-center gap-2 py-2 px-1.5 rounded-lg border mod-well">
+                          ${u.parts.map(pt => `
+                            <div class="flex flex-col items-center">
+                              ${renderDeviceGlyphSvg(pt)}
+                              <span class="mt-0.5 text-[9px] font-mono mod-sub truncate max-w-[96px]">${esc(pt.device)}</span>
+                            </div>
+                          `).join('')}
+                        </div>
+
+                        <button data-u-kind="${u.kind}" data-u-pt="${escAttr(u.pointName)}" data-u-ctrl="${escAttr(u.controlName)}"
+                          class="tile-inspect-btn text-left cursor-pointer hover:opacity-80">
+                          <div class="font-semibold text-xs truncate" title="${escAttr(u.label)}">${esc(u.label)}</div>
+                          <div class="flex items-center justify-between gap-1 text-[10px] font-mono mod-sub">
+                            <span class="truncate">${u.isRemote ? `↗ ${u.remoteBox}` : u.switchedFrom ? `← ${u.switchedFrom}` : u.watts ? `${u.watts}W` : u.kind}</span>
+                            ${u.unitPrice ? `<span class="shrink-0 opacity-80">${fmtRs(u.unitPrice)}</span>` : ''}
+                          </div>
+                        </button>
+
+                        <div class="flex items-center justify-between pt-1 border-t border-current/10">
+                          <button data-smove="${uIdx}" data-dir="-1" ${uIdx === 0 ? 'disabled' : ''} class="smove-btn px-1.5 py-0.5 rounded border border-current/15 text-[10px] disabled:opacity-25 cursor-pointer">◀</button>
+                          <span class="text-[9px] font-mono mod-sub truncate max-w-[85px]" title="${escAttr(u.catNos.join(' + '))}">${esc(u.catNos[0] || (u.kind === 'control' ? 'Control' : ''))}</span>
+                          <button data-smove="${uIdx}" data-dir="1" ${uIdx === units.length - 1 ? 'disabled' : ''} class="smove-btn px-1.5 py-0.5 rounded border border-current/15 text-[10px] disabled:opacity-25 cursor-pointer">▶</button>
+                        </div>
+                      </div>
+                    </div>
+                  `;
+                }).join('')}
+
+                ${Array.from({ length: row.spare }).map(() => `
+                  <div class="w-20 shrink-0 rounded-xl border-2 border-dashed border-current/20 flex flex-col items-center justify-center p-2 opacity-45 text-[11px] font-mono">
+                    <span>Blank</span>
+                    <span>1M</span>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  function wirePlateCanvasEvents(pl) {
+    const pd = UI.data.derived.placesDerived[pl.name];
+    const units = groupBoardModules(pd.modules);
+
+    document.getElementById('plateSeriesSel')?.addEventListener('change', e => {
+      mutate('update_board', { boardName: pl.name, patch: { seriesOverride: e.target.value } }, `Updated ${pl.name} Legrand series`);
+    });
+    document.getElementById('plateOverrideSel')?.addEventListener('change', e => {
+      const v = e.target.value ? Number(e.target.value) : null;
+      mutate('update_board', { boardName: pl.name, patch: { plateOverride: v } }, `Updated ${pl.name} plate override`);
+    });
+    document.getElementById('btnPlateToRoute')?.addEventListener('click', () => jumpToBoardRoute(pl.name));
+    document.getElementById('btnPlateSplit')?.addEventListener('click', () => openSplitBoardModal(pl.name));
+    document.getElementById('btnPlateAddMod')?.addEventListener('click', () => openAddPointModal(pl.name));
+    document.getElementById('btnPlateEditBoard')?.addEventListener('click', () => openEditBoardModal(pl.name));
+
+    document.querySelectorAll('.tile-inspect-btn').forEach(b => b.addEventListener('click', () => {
+      if (b.dataset.uKind === 'control' && b.dataset.uCtrl) openEditControlModal(b.dataset.uCtrl);
+      else if (b.dataset.uPt) openEditPointModal(b.dataset.uPt);
+    }));
+
+    const commitOrder = (newUnits) => {
+      const refs = newUnits.map(u => u.kind === 'control'
+        ? { kind: 'control', controlName: u.controlName }
+        : { kind: 'point', pointName: u.pointName }
+      );
+      mutate('update_board_slots', { boardName: pl.name, orderedRefs: refs }, `Saved ${pl.name} slot order`);
+    };
+
+    document.querySelectorAll('.smove-btn').forEach(b => b.addEventListener('click', () => {
+      const i = Number(b.dataset.smove), j = i + Number(b.dataset.dir);
+      if (j < 0 || j >= units.length) return;
+      const arr = [...units];
+      [arr[i], arr[j]] = [arr[j], arr[i]];
+      commitOrder(arr);
+    }));
+
+    let dragI = null;
+    document.querySelectorAll('.slot-tile').forEach(el => {
+      el.addEventListener('dragstart', e => { dragI = Number(el.dataset.unitIdx); e.dataTransfer.effectAllowed = 'move'; });
+      el.addEventListener('dragover', e => { if (dragI !== null) { e.preventDefault(); el.classList.add('drag-over'); } });
+      el.addEventListener('dragleave', () => el.classList.remove('drag-over'));
+      el.addEventListener('drop', e => {
+        if (dragI === null) return;
+        e.preventDefault(); el.classList.remove('drag-over');
+        const dropI = Number(el.dataset.unitIdx);
+        if (dragI !== dropI) {
+          const arr = [...units];
+          const [mv] = arr.splice(dragI, 1);
+          arr.splice(dropI, 0, mv);
+          commitOrder(arr);
+        }
+        dragI = null;
+      });
+    });
+  }
+
+  // =========================================================================
+  // WORKBENCH 3: 3-PHASE R / Y / B BALANCER & INVERTER KVA DASHBOARD
+  // =========================================================================
+  function renderPhasesWorkbench() {
+    const st = UI.data.state;
+    const der = UI.data.derived;
+    const t = der.totals;
+    const ph = der.phases;
+    const div = st.diversityFactor;
+
+    const maxAmp = Math.max(ph.R.estAmps, ph.Y.estAmps, ph.B.estAmps, 1);
+    const sancPct = Math.min(100, (t.demandKw / t.sanctionedLimitKw) * 100);
+
+    const activeFinals = st.circuits.filter(c => {
+      if (c.status === 'Removed') return false;
+      const cd = der.circuitsDerived[c.id];
+      if (!cd || cd.isFeeder) return false;
+      if (UI.phaseDbFilter !== 'ALL' && c.originDb !== UI.phaseDbFilter) return false;
+      if (UI.phaseSupplyFilter !== 'ALL' && cd.supplyBucket !== UI.phaseSupplyFilter) return false;
+      return true;
+    });
+
+    const wb = document.getElementById('workbench');
+    wb.innerHTML = `
+      <div class="space-y-3">
+        <!-- Top 3 Summary Cards -->
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-3">
+          <!-- Utility Sanction Card -->
+          <div class="card rounded-xl p-3.5 space-y-2.5">
+            <div class="flex items-center justify-between">
+              <span class="font-semibold text-xs uppercase tracking-wider text-[var(--muted)]">Utility Sanction (22 kW)</span>
+              <span id="sanctionReadout" class="font-mono tnum font-bold text-sm ${t.demandKw > t.sanctionedLimitKw ? 'text-amber-400' : 'text-emerald-400'}">${t.demandKw} / ${t.sanctionedLimitKw} kW</span>
+            </div>
+            <div class="h-2.5 rounded-full card2 overflow-hidden">
+              <div id="sanctionBar" class="h-full rounded-full transition-all ${t.demandKw > t.sanctionedLimitKw ? 'bg-amber-500' : 'bg-emerald-500'}" style="width:${sancPct.toFixed(1)}%"></div>
+            </div>
+            <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <label class="text-[var(--muted)] flex items-center gap-2">Diversity:
+                <input id="divSlider" type="range" min="0.25" max="0.75" step="0.05" value="${div}" class="w-24 accent-blue-500" />
+                <span id="divValLbl" class="font-mono tnum font-semibold text-[var(--fg)]">${Math.round(div * 100)}%</span>
+              </label>
+              <span class="font-mono tnum text-[11px] text-[var(--muted)]">Real ${t.realisticKw} kW · Conn ${t.connectedKw}</span>
+            </div>
+          </div>
+
+          <!-- 3-Phase Inverter Sizing Card -->
+          <div class="card rounded-xl p-3.5 space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="font-semibold text-xs uppercase tracking-wider text-[var(--muted)]">⚡ 3-Ph Inverter (@ 0.8 PF)</span>
+              <span id="invKvaReadout" class="font-mono tnum font-bold text-sm text-emerald-400">${t.invKva} kVA</span>
+            </div>
+            <div class="grid grid-cols-3 gap-1.5 text-center font-mono tnum text-[11px]">
+              ${['IL', 'IP', 'IPP'].map(k => {
+                const b = der.invBuckets[k];
+                return `<div class="card2 rounded-lg p-1.5"><div class="text-[var(--muted)] text-[10px]">${k} (${b.ckts}c)</div><div class="font-bold">${(b.realW / 1000).toFixed(2)} kW</div></div>`;
+              }).join('')}
+            </div>
+            <div class="text-[11px] font-mono tnum text-[var(--muted)] flex justify-between">
+              <span>Inv Peak: ${t.invRealisticKw} kW</span>
+              <span>Inv Demand: ${t.invDemandKw} kW</span>
+            </div>
+          </div>
+
+          <!-- Stacked R / Y / B Phase Balance Card -->
+          <div class="card rounded-xl p-3.5 space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="font-semibold text-xs uppercase tracking-wider text-[var(--muted)]">R / Y / B Balance (Inv + Mains)</span>
+              <span class="font-mono tnum text-[11px] ${der.phaseImbalancePct > 15 ? 'text-amber-400' : 'text-emerald-400'}">Δ ${der.phaseImbalancePct}% · TBD ${ph.TBD.circuits}c</span>
+            </div>
+            <div class="space-y-1.5 font-mono tnum text-xs">
+              ${[['R', 'text-red-400'], ['Y', 'text-amber-400'], ['B', 'text-blue-400']].map(([k, col]) => {
+                const invW = (ph[k].invAmps / maxAmp) * 100;
+                const mainsW = (ph[k].mainsAmps / maxAmp) * 100;
+                return `
+                  <div class="flex items-center gap-2">
+                    <span class="w-4 font-bold ${col}">${k}</span>
+                    <div class="flex-1 h-2.5 rounded-full card2 overflow-hidden flex" title="Inverter: ${ph[k].invAmps}A | Mains: ${ph[k].mainsAmps}A">
+                      <div class="h-full bg-emerald-500" style="width:${invW.toFixed(1)}%"></div>
+                      <div class="h-full bg-blue-500/80" style="width:${mainsW.toFixed(1)}%"></div>
+                    </div>
+                    <span class="w-40 text-right text-[11px]">${ph[k].estAmps}A <span class="text-emerald-400">(${ph[k].invAmps}⚡)</span> · ${ph[k].circuits}c</span>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+            <div class="flex items-center justify-between text-[10px] font-mono text-[var(--muted)]">
+              <span><span class="text-emerald-400">■</span> Inverter A · <span class="text-blue-400">■</span> Mains A</span>
+              <span class="${t.mixedPhaseBoards > 0 ? 'text-amber-400 font-semibold' : 'text-emerald-400'}">${t.mixedPhaseBoards} mixed-415V boxes</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Circuit Phase Assignment Table -->
+        <div class="card rounded-xl overflow-hidden">
+          <div class="p-3 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-1.5">
+              ${['ALL', 'DB1', 'DB2', 'DB3', 'DB4'].map(db => `
+                <button data-phdb="${db}" class="phdb-btn px-2.5 py-1 rounded-md font-mono text-xs cursor-pointer ${
+                  UI.phaseDbFilter === db ? 'bg-blue-600 text-white font-semibold' : 'card2 text-[var(--muted)]'
+                }">${db}</button>
+              `).join('')}
+              <select id="phSupSel" class="inp text-xs py-1 ml-1">
+                <option value="ALL" ${UI.phaseSupplyFilter === 'ALL' ? 'selected' : ''}>All Supply</option>
+                <option value="Inverter" ${UI.phaseSupplyFilter === 'Inverter' ? 'selected' : ''}>⚡ Inverter Only</option>
+                <option value="Mains" ${UI.phaseSupplyFilter === 'Mains' ? 'selected' : ''}>Mains Only</option>
+              </select>
+            </div>
+            <div class="flex flex-wrap items-center gap-3">
+              <label class="flex items-center gap-1.5 text-xs text-[var(--muted)] cursor-pointer select-none" title="AI_Skills MUT-10: Keep circuits entering the same switchboard on the same phase to avoid 415V mixed-phase box warnings">
+                <input id="chkSameBoardPh" type="checkbox" ${UI.keepSameBoardPhase ? 'checked' : ''} class="accent-blue-500" />
+                <span>Keep same-board circuits on same phase</span>
+              </label>
+              <button id="btnAutoBalance" class="btn-primary text-xs">⚖ Auto-Balance (${UI.phaseDbFilter})</button>
+            </div>
+          </div>
+
+          <div class="overflow-x-auto max-h-[58vh] overflow-y-auto">
+            <table class="w-full text-left border-collapse text-xs">
+              <thead class="sticky top-0 card2 text-[var(--muted)] text-[11px] z-10">
+                <tr>
+                  <th class="py-2 px-3">Way</th>
+                  <th class="py-2 px-2">Circuit &amp; Route</th>
+                  <th class="py-2 px-2">Supply</th>
+                  <th class="py-2 px-2 text-right">Conn W</th>
+                  <th class="py-2 px-2">Realistic W</th>
+                  <th class="py-2 px-3">Phase (R / Y / B)</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-[var(--border)]/70">
+                ${activeFinals.map(c => {
+                  const cd = der.circuitsDerived[c.id];
+                  const isInv = cd.supplyBucket === 'Inverter';
+                  const mixedBds = (cd.boardsTouched || []).filter(b => der.placesDerived[b]?.mixedPhasesWarn);
+                  return `
+                    <tr class="hover:bg-[var(--surface2)]/30">
+                      <td class="py-2 px-3 font-mono font-bold">${esc(c.way)}</td>
+                      <td class="py-2 px-2">
+                        <div class="font-medium flex items-center gap-1.5">
+                          <span>${esc(c.id.split(' · ')[1] || c.id)}</span>
+                          ${mixedBds.length ? `<span class="px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-400 text-[10px] font-mono" title="Mixed 415V phase on ${escAttr(mixedBds.join(', '))}">⚠️ 415V box</span>` : ''}
+                        </div>
+                        <div class="text-[11px] text-[var(--muted)] font-mono">${esc(c.routeGroup || c.endBoard)}</div>
+                      </td>
+                      <td class="py-2 px-2 font-mono text-[11px] ${isInv ? 'text-emerald-400' : 'text-blue-400'}">${isInv ? '⚡ ' : ''}${cd.token}</td>
+                      <td class="py-2 px-2 text-right font-mono tnum">${cd.connectedW.toLocaleString()}</td>
+                      <td class="py-2 px-2">
+                        <input type="number" step="50" min="0" placeholder="${cd.connectedW}" value="${c.realisticOverride ?? ''}" data-ph-real="${escAttr(c.way)}"
+                          class="ph-real-inp inp w-20 font-mono tnum text-right text-xs py-1" />
+                      </td>
+                      <td class="py-2 px-3">
+                        <div class="inline-flex rounded-md border border-[var(--border)] overflow-hidden">
+                          ${[['R','bg-red-600'],['Y','bg-amber-500'],['B','bg-blue-600'],['TBD','bg-slate-600']].map(([p, bg]) => `
+                            <button data-pway="${escAttr(c.way)}" data-pval="${p}" class="ph-set-btn px-2 py-0.5 font-mono text-[11px] cursor-pointer ${
+                              c.phase === p ? `${bg} text-white font-bold` : 'bg-[var(--bg)] text-[var(--muted)] hover:bg-[var(--surface2)]'
+                            }">${p}</button>
+                          `).join('')}
+                        </div>
+                      </td>
+                    </tr>
+                  `;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    `;
+
+    // Live slider preview on input + persist on change
+    const slider = document.getElementById('divSlider');
+    slider.addEventListener('input', e => {
+      const v = parseFloat(e.target.value);
+      document.getElementById('divValLbl').textContent = `${Math.round(v * 100)}%`;
+      const demKw = round2((t.realisticW * v) / 1000);
+      const invKva = round2(((t.invRealisticW * v) / 1000) / 0.8);
+      document.getElementById('sanctionReadout').textContent = `${demKw} / ${t.sanctionedLimitKw} kW`;
+      document.getElementById('sanctionBar').style.width = `${Math.min(100, (demKw / t.sanctionedLimitKw) * 100).toFixed(1)}%`;
+      document.getElementById('invKvaReadout').textContent = `${invKva} kVA`;
+    });
+    slider.addEventListener('change', e => mutate('set_diversity', { value: parseFloat(e.target.value) }));
+
+    document.querySelectorAll('.phdb-btn').forEach(b => b.addEventListener('click', () => { UI.phaseDbFilter = b.dataset.phdb; renderPhasesWorkbench(); }));
+    document.getElementById('phSupSel').addEventListener('change', e => { UI.phaseSupplyFilter = e.target.value; renderPhasesWorkbench(); });
+    document.getElementById('chkSameBoardPh').addEventListener('change', e => { UI.keepSameBoardPhase = e.target.checked; });
+    document.getElementById('btnAutoBalance').addEventListener('click', () =>
+      mutate('auto_balance_phases', { filterDb: UI.phaseDbFilter, keepSameBoardSamePhase: UI.keepSameBoardPhase }, `Auto-balanced R/Y/B (${UI.phaseDbFilter})`)
+    );
+    document.querySelectorAll('.ph-set-btn').forEach(b => b.addEventListener('click', () => mutate('update_circuit', { circuitKey: b.dataset.pway, patch: { phase: b.dataset.pval } })));
+    document.querySelectorAll('.ph-real-inp').forEach(inp => inp.addEventListener('change', e => {
+      const raw = e.target.value.trim();
+      mutate('update_circuit', { circuitKey: e.target.dataset.phReal, patch: { realisticOverride: raw === '' ? null : Math.max(0, Math.round(Number(raw))) } });
+    }));
+  }
+
+  // =========================================================================
+  // WORKBENCH 4: LIVE v7.3 LEGRAND BOQ ₹ + STAGED DIFF & VERIFIED SHEET PUSH
+  // =========================================================================
+  function renderBoqDiffWorkbench() {
+    const { derived, diff } = UI.data;
+    const b = derived.boq;
+    const d = derived.delta || { wireCost: 0, switchgearCost: 0, mechanismsCost: 0, platesCost: 0, conduitCost: 0, grandTotalCost: 0 };
+    const t = derived.totals;
+
+    const filteredDiff = UI.diffTabFilter === 'ALL'
+      ? diff.changes
+      : diff.changes.filter(c => c.tab === UI.diffTabFilter);
+
+    const wb = document.getElementById('workbench');
+    wb.innerHTML = `
+      <div class="space-y-3">
+        <!-- 6 Clean BoQ Summary Cards (v7.3 Mixed-Series Legrand Reconciled!) -->
+        <div class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-2.5 font-mono tnum">
+          ${[
+            ['Polycab Wires', b.wireCost, d.wireCost, `${b.wire.reduce((s, w) => s + w.meters, 0).toFixed(0)} m total`],
+            ['DX³ Switchgear', b.switchgearCost, d.switchgearCost, `${b.switchgearDinMods} DIN mods`],
+            ['Legrand Mechs', b.mechanismsCost, d.mechanismsCost, `${b.mechanismsCount} units`],
+            ['Plates + GI Box', b.platesCost, d.platesCost, `${fmtRsShort(b.platesOnlyCost)} + ${fmtRsShort(b.giBoxesCost)}`],
+            ['PVC Conduits', b.conduitCost, d.conduitCost, `${b.conduitMeters}m (+${fmtRsShort(b.unassignedConduitCost)} ungrp)`],
+            ['CORE + LEGRAND', b.grandTotalCost, d.grandTotalCost, 'Excl. appliances/DBs'],
+          ].map(([title, cost, del, sub], idx) => `
+            <div class="card rounded-xl p-3 ${idx === 5 ? 'border-blue-500/60 bg-blue-600/5' : ''}">
+              <div class="text-[10px] uppercase tracking-wider text-[var(--muted)]">${title}</div>
+              <div class="text-base font-bold mt-1">${fmtRs(cost)}</div>
+              <div class="flex items-center justify-between text-[10px] mt-1 gap-1">
+                <span class="text-[var(--muted)] truncate">${sub}</span>
+                <span class="${del > 0 ? 'text-amber-400' : del < 0 ? 'text-emerald-400' : 'text-[var(--muted)]'} font-semibold shrink-0">${fmtDeltaRs(del)}</span>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+
+        <!-- Staged Local Diff & Verified Sheet Push Panel -->
+        <div class="card rounded-xl overflow-hidden">
+          <div class="p-3 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
+            <div class="space-y-0.5">
+              <div class="flex items-center gap-2">
+                <span class="font-semibold text-sm">Staged Local Changes (${diff.totalChanges} edits · ${diff.totalOps} cell writes)</span>
+                <span class="px-2 py-0.5 rounded-full text-[10px] font-mono ${t.errors > 0 ? 'bg-red-500/20 text-red-400' : 'bg-emerald-500/15 text-emerald-400'}">
+                  ${t.errors > 0 ? `${t.errors} 🔴 Fix before push` : '0 🔴 Ready to push'}
+                </span>
+              </div>
+              <div class="text-[11px] text-[var(--muted)]">Strict v7.3 Data-Only Contract: writable columns only · verifies <code class="font-mono">Review!E6</code> &amp; appends 1 row to <code class="font-mono">Change_Log</code></div>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <input id="pushWhyInp" type="text" placeholder="Change_Log reason (optional)…" class="inp text-xs w-52" />
+              <button id="btnResetDraft" class="btn-danger text-xs" ${diff.totalChanges === 0 ? 'disabled' : ''}>Discard All</button>
+              <button id="btnPushSheet" class="btn-primary text-xs" ${diff.totalChanges === 0 ? 'disabled' : ''}>⬆ Push to Google Sheet</button>
+            </div>
+          </div>
+
+          ${diff.totalChanges === 0 ? `
+            <div class="p-6 text-center text-[var(--muted)] text-xs">No staged local edits — everything matches your live KT7/2402 v7.3 Google Sheet.</div>
+          ` : `
+            <div class="px-3 py-1.5 border-b border-[var(--border)] bg-[var(--surface2)]/40 flex flex-wrap items-center gap-1">
+              ${['ALL', ...diff.tabsTouched].map(tb => `
+                <button data-dtab="${tb}" class="dtab-btn px-2 py-0.5 rounded-full text-[11px] font-mono cursor-pointer ${
+                  UI.diffTabFilter === tb ? 'bg-blue-600 text-white font-semibold' : 'card text-[var(--muted)]'
+                }">${tb === 'ALL' ? `All (${diff.totalChanges})` : `${tb} (${diff.changes.filter(x => x.tab === tb).length})`}</button>
+              `).join('')}
+            </div>
+            <div class="overflow-x-auto max-h-72 overflow-y-auto">
+              <table class="w-full text-left border-collapse text-xs font-mono">
+                <thead class="sticky top-0 card2 text-[var(--muted)] text-[11px]">
+                  <tr>
+                    <th class="py-1.5 px-2.5">Tab</th>
+                    <th class="py-1.5 px-2">Row</th>
+                    <th class="py-1.5 px-2">Action</th>
+                    <th class="py-1.5 px-2">Target</th>
+                    <th class="py-1.5 px-2">Field</th>
+                    <th class="py-1.5 px-2">Before</th>
+                    <th class="py-1.5 px-2">After</th>
+                    <th class="py-1.5 px-2.5 text-right">Undo</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-[var(--border)]/70">
+                  ${filteredDiff.map((c, idx) => `
+                    <tr class="hover:bg-[var(--surface2)]/30">
+                      <td class="py-1.5 px-2.5 font-semibold">${esc(c.tab)}</td>
+                      <td class="py-1.5 px-2 text-[var(--muted)]">R${c.row}</td>
+                      <td class="py-1.5 px-2"><span class="px-1.5 py-0.2 rounded text-[10px] ${c.action === 'Append' ? 'bg-emerald-500/20 text-emerald-400' : c.action === 'Archive' ? 'bg-red-500/20 text-red-400' : 'bg-blue-500/20 text-blue-400'}">${c.action}</span></td>
+                      <td class="py-1.5 px-2 truncate max-w-[170px]" title="${escAttr(c.targetId)}">${esc(c.targetId)}</td>
+                      <td class="py-1.5 px-2 text-[var(--muted)]">${esc(c.field)}</td>
+                      <td class="py-1.5 px-2 text-[var(--muted)] max-w-[150px] truncate" title="${escAttr(c.before)}">${esc(c.before)}</td>
+                      <td class="py-1.5 px-2 text-emerald-400 font-semibold max-w-[190px] truncate" title="${escAttr(c.after)}">${esc(c.after)}</td>
+                      <td class="py-1.5 px-2.5 text-right">
+                        <button data-rev-idx="${idx}" class="revert-chg-btn btn-ghost text-[11px] px-1.5 py-0.2 hover:text-amber-400" title="Revert this single edit back to baseline">↩</button>
+                      </td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          `}
+        </div>
+
+        <!-- Reference BoQ Breakdown: Legrand Series + Wires + Conduits -->
+        <div class="grid grid-cols-1 xl:grid-cols-3 gap-3">
+          <!-- Legrand v7.3 Series Breakdown -->
+          <div class="card rounded-xl overflow-hidden">
+            <div class="px-3 py-2 border-b border-[var(--border)] flex items-center justify-between">
+              <span class="font-semibold text-xs">Legrand Series Breakdown (v7.3)</span>
+              <span class="text-[10px] font-mono text-[var(--muted)]">Live Dealer Net ₹</span>
+            </div>
+            <table class="w-full text-left border-collapse text-xs font-mono tnum">
+              <thead class="card2 text-[var(--muted)] text-[10px]">
+                <tr><th class="py-1.5 px-2.5">Series</th><th class="py-1.5 px-1.5 text-right">Bds</th><th class="py-1.5 px-1.5 text-right">Mechs</th><th class="py-1.5 px-2.5 text-right">Net Total</th></tr>
+              </thead>
+              <tbody class="divide-y divide-[var(--border)]/70">
+                ${(b.seriesBreakdown || []).map(s => {
+                  const sb = seriesShortBadge(s.series);
+                  return `
+                    <tr>
+                      <td class="py-1.5 px-2.5">
+                        <span class="inline-flex items-center gap-1.5">
+                          <span class="w-2 h-2 rounded-full border border-slate-500/40 shrink-0" style="background:${sb.dot}"></span>
+                          <span class="whitespace-nowrap" title="${escAttr(s.series)}">${esc(s.series)}</span>
+                        </span>
+                      </td>
+                      <td class="py-1.5 px-1.5 text-right">${s.boards}</td>
+                      <td class="py-1.5 px-1.5 text-right">${s.mechanisms}</td>
+                      <td class="py-1.5 px-2.5 text-right font-semibold">${fmtRs(s.totalCost)}</td>
+                    </tr>
+                  `;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Wire BoQ -->
+          <div class="card rounded-xl overflow-hidden">
+            <div class="px-3 py-2 border-b border-[var(--border)] font-semibold text-xs">Polycab Wire BoQ by Gauge</div>
+            <table class="w-full text-left border-collapse text-xs font-mono tnum">
+              <thead class="card2 text-[var(--muted)] text-[10px]">
+                <tr><th class="py-1.5 px-2.5">Gauge</th><th class="py-1.5 px-1.5 text-right">Meters</th><th class="py-1.5 px-1.5 text-right">Coils</th><th class="py-1.5 px-1.5 text-right">₹/m</th><th class="py-1.5 px-2.5 text-right">Est. ₹</th></tr>
+              </thead>
+              <tbody class="divide-y divide-[var(--border)]/70">
+                ${b.wire.map(w => `
+                  <tr>
+                    <td class="py-1.5 px-2.5 font-semibold">${w.size} mm²</td>
+                    <td class="py-1.5 px-1.5 text-right">${w.meters}</td>
+                    <td class="py-1.5 px-1.5 text-right">${w.coils}</td>
+                    <td class="py-1.5 px-1.5 text-right text-[var(--muted)]">${fmtRsDec(w.ratePerM)}</td>
+                    <td class="py-1.5 px-2.5 text-right font-semibold">${fmtRs(w.cost)}</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Conduit Schedule -->
+          <div class="card rounded-xl overflow-hidden">
+            <div class="px-3 py-2 border-b border-[var(--border)] flex items-center justify-between">
+              <span class="font-semibold text-xs">Conduit Schedule (${derived.conduitGroups.length} Grouped)</span>
+              <span class="text-[10px] font-mono text-[var(--muted)]">+${b.unassignedConduitRoutes} ungrouped</span>
+            </div>
+            <div class="overflow-x-auto overflow-y-auto max-h-56">
+              <table class="w-full text-left border-collapse text-xs font-mono tnum">
+                <thead class="sticky top-0 card2 text-[var(--muted)] text-[10px]">
+                  <tr><th class="py-1.5 px-2">Tag</th><th class="py-1.5 px-1.5">Route</th><th class="py-1.5 px-1.5 text-right">Len</th><th class="py-1.5 px-1.5">Pipe</th><th class="py-1.5 px-2 text-right">₹</th></tr>
+                </thead>
+                <tbody class="divide-y divide-[var(--border)]/70">
+                  ${derived.conduitGroups.map(cg => `
+                    <tr>
+                      <td class="py-1.5 px-2 font-bold">${cg.pipeTag}</td>
+                      <td class="py-1.5 px-1.5 truncate max-w-[115px]" title="${escAttr(cg.name)}">${esc(cg.name.replace(/^DB\d · /, ''))}</td>
+                      <td class="py-1.5 px-1.5 text-right whitespace-nowrap">${cg.conduitM}m</td>
+                      <td class="py-1.5 px-1.5 whitespace-nowrap">${cg.recPipe.replace(' PVC HMS', '')} (${cg.fillPct}%)</td>
+                      <td class="py-1.5 px-2 text-right whitespace-nowrap">${fmtRs(cg.pipeCost)}</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    document.querySelectorAll('.dtab-btn').forEach(b => b.addEventListener('click', () => { UI.diffTabFilter = b.dataset.dtab; renderBoqDiffWorkbench(); }));
+    document.querySelectorAll('.revert-chg-btn').forEach(b => b.addEventListener('click', async () => {
+      const chg = filteredDiff[Number(b.dataset.revIdx)];
+      if (!chg) return;
+      if (!confirm(`Revert ${chg.tab} R${chg.row} (${chg.field}: ${chg.after} → ${chg.before})?`)) return;
+      await mutate('revert_change', { change: chg }, `Reverted ${chg.tab} R${chg.row}`);
+    }));
+
+    document.getElementById('btnResetDraft').addEventListener('click', async () => {
+      if (!confirm('Discard ALL local staged changes and restore the last pulled sheet snapshot?')) return;
+      try {
+        const res = await apiPost('/api/draft/reset', {});
+        UI.data = res.payload;
+        renderAll();
+        showToast('Draft reset to live sheet snapshot', 'warn');
+      } catch (e) { showToast(e.message, 'err'); }
+    });
+
+    document.getElementById('btnPushSheet').addEventListener('click', async () => {
+      const why = document.getElementById('pushWhyInp').value.trim() || 'KT7 Electrical Studio staged push';
+      if (!confirm(`Push ${diff.totalChanges} staged edits (${diff.totalOps} cell writes across ${diff.tabsTouched.join(', ')}) to live KT7/2402 Google Sheet?`)) return;
+      const btn = document.getElementById('btnPushSheet');
+      btn.disabled = true; btn.textContent = 'Pushing & Verifying…';
+      try {
+        const res = await apiPost('/api/sync/push', { why });
+        UI.data = res.payload;
+        renderAll();
+        const pr = res.pushResult;
+        if (pr.conflictResolvedByPull) {
+          showToast('↻ Pulled latest sheet after conflict — review updates before pushing', 'warn');
+        } else {
+          const clNote = pr.changeLogOk === false ? ` (⚠️ Change_Log write failed: ${pr.changeLogWarning})` : ` · Logged Change_Log!R${pr.changeLogRow}`;
+          showToast(`✓ Pushed ${pr.pushedOps} writes · Review!E6=${pr.errorsCount} Errors${clNote}`, pr.errorsCount === '0' && pr.changeLogOk !== false ? 'ok' : 'warn');
+        }
+      } catch (e) {
+        showToast(e.message, 'err');
+        renderBoqDiffWorkbench();
+      }
+    });
+  }
+
+  // =========================================================================
+  // MODALS (Sticky Header/Footer, Esc Dismiss, Top 4 Backlog Items + v7.3 Series)
+  // =========================================================================
+  function openModal(html, maxW = 'max-w-2xl') {
+    const mc = document.getElementById('modalContent');
+    mc.className = `card rounded-xl shadow-2xl w-full ${maxW} max-h-[90vh] flex flex-col overflow-hidden`;
+    mc.innerHTML = html;
+    document.getElementById('modalBackdrop').classList.remove('hidden');
+  }
+  function closeModal() {
+    document.getElementById('modalBackdrop').classList.add('hidden');
+    document.getElementById('modalContent').innerHTML = '';
+  }
+
+  // ⌘K Quick Jump Palette
+  function openCommandPalette() {
+    openModal(`
+      <div class="p-3 border-b border-[var(--border)] flex items-center gap-2">
+        <span class="text-[var(--muted)]">⌘</span>
+        <input id="cmdkInp" type="text" placeholder="Jump to any board (KIT_App), circuit (DB1-08), route, or point (Fridge)…" class="flex-1 bg-transparent outline-none text-sm" autofocus />
+        <kbd class="font-mono text-[10px] px-1.5 py-0.5 rounded card2 text-[var(--muted)]">ESC</kbd>
+      </div>
+      <div id="cmdkResults" class="overflow-y-auto p-2 space-y-1 max-h-[60vh] text-xs"></div>
+    `, 'max-w-xl');
+
+    const st = UI.data.state;
+    const der = UI.data.derived;
+    const routes = buildRouteGroups();
+
+    const renderMatches = (rawQ) => {
+      const q = (rawQ || '').trim().toLowerCase();
+      const items = [];
+      routes.filter(g => !q || g.key.toLowerCase().includes(q)).slice(0, 6).forEach(g =>
+        items.push({ kind: 'Route', badge: g.originDb, title: g.key, sub: `${g.circuits.length} ckts · ${g.recPipe}`, run: () => { UI.tab = 'routes'; UI.floorFilter = g.floor; UI.dbFilter = 'ALL'; UI.routeOnlyUnreviewed = false; UI.selectedRouteKey = g.key; closeModal(); renderAll(); } })
+      );
+      st.places.filter(p => p.status !== 'Removed' && (p.kind === 'Switchboard' || p.kind === 'Remote Socket Box') && (!q || p.name.toLowerCase().includes(q) || p.desc.toLowerCase().includes(q))).slice(0, 7).forEach(p => {
+        const pd = der.placesDerived[p.name];
+        items.push({ kind: 'Plate', badge: `${pd.usedM}/${pd.recPlateM}M`, title: p.name, sub: `${p.desc} · ${pd.activeSeries}`, run: () => { closeModal(); jumpToPlateBoard(p.name); } });
+      });
+      st.circuits.filter(c => c.status !== 'Removed' && (!q || c.way.toLowerCase().includes(q) || c.id.toLowerCase().includes(q))).slice(0, 6).forEach(c =>
+        items.push({ kind: 'Circuit', badge: c.way, title: c.id, sub: `${c.supplyClass} · Phase ${c.phase}`, run: () => { closeModal(); openEditCircuitModal(c.way); } })
+      );
+      if (q.length >= 2) {
+        st.plan.filter(p => p.status !== 'Removed' && (p.pointName.toLowerCase().includes(q) || (p.equipment || '').toLowerCase().includes(q) || (p.spotLabel || '').toLowerCase().includes(q))).slice(0, 7).forEach(p =>
+          items.push({ kind: 'Point', badge: p.board, title: p.pointName, sub: `${p.equipment || p.preset} · ${der.planCalc[p.pointName]?.totalWatts || 0}W`, run: () => { closeModal(); openEditPointModal(p.pointName); } })
+        );
+      }
+      const resEl = document.getElementById('cmdkResults');
+      if (!items.length) {
+        resEl.innerHTML = `<div class="p-6 text-center text-[var(--muted)]">No matching routes, boards, circuits, or points.</div>`;
+        return;
+      }
+      resEl.innerHTML = items.map((it, idx) => `
+        <button data-cmdi="${idx}" class="cmdk-row w-full text-left px-2.5 py-2 rounded-lg hover:bg-[var(--surface2)] flex items-center justify-between gap-2 cursor-pointer">
+          <div class="min-w-0">
+            <div class="font-medium truncate">${esc(it.title)}</div>
+            <div class="text-[11px] text-[var(--muted)] truncate">${esc(it.sub)}</div>
+          </div>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <span class="font-mono text-[10px] text-[var(--muted)]">${esc(it.badge)}</span>
+            <span class="px-1.5 py-0.2 rounded card2 text-[10px] font-mono">${it.kind}</span>
+          </div>
+        </button>
+      `).join('');
+      document.querySelectorAll('.cmdk-row').forEach(b => b.addEventListener('click', () => items[Number(b.dataset.cmdi)].run()));
+    };
+
+    const inp = document.getElementById('cmdkInp');
+    renderMatches('');
+    inp.focus();
+    inp.addEventListener('input', e => renderMatches(e.target.value));
+  }
+
+  // BACKLOG #1: Edit Circuit Modal with Safe Cascading Circuit Name (Circuits!A) Rename
+  function openEditCircuitModal(way) {
+    const st = UI.data.state;
+    const c = st.circuits.find(x => x.status !== 'Removed' && x.way === way) || st.circuits.find(x => x.way === way);
+    if (!c) return;
+    const prots = ['', ...Object.keys(st.lists.switchgearRates)];
+    const refPlan = st.plan.filter(p => p.circuitId === c.id).length;
+    const refHops = st.trunkHops.filter(h => h.circuitId === c.id).length;
+    const refCtrls = st.controls.filter(x => x.ownCircuit === c.id).length;
+    const refChild = st.circuits.filter(x => x.parentCircuit === c.id).length;
+
+    openModal(`
+      <div class="px-4 py-3 border-b border-[var(--border)] flex items-center justify-between shrink-0">
+        <span class="font-bold text-sm">⚙ Circuit Settings &amp; Rename: <code class="font-mono text-blue-400">${esc(c.way)}</code></span>
+        <button id="mClose" class="btn-ghost text-xs">✕</button>
+      </div>
+      <div class="p-4 overflow-y-auto space-y-3 text-xs">
+        <!-- Backlog #1: Safe Cascading Circuit Name ID Rename -->
+        <div class="card2 rounded-lg p-3 space-y-1.5">
+          <label class="block space-y-1">
+            <span class="font-semibold">Circuit Name ID (<code class="font-mono">Circuits!A</code>)</span>
+            <input id="ecNewId" type="text" value="${escAttr(c.id)}" class="inp w-full font-mono text-xs" />
+          </label>
+          <div id="ecIdHint" class="text-[11px] text-[var(--muted)]">
+            No commas allowed (<code class="font-mono">Places!R</code> splits by <code class="font-mono">, </code>). Safely cascades to <strong>${refPlan}</strong> Plan pt(s), <strong>${refHops}</strong> Trunk_Hops, <strong>${refCtrls}</strong> Controls${refChild ? `, ${refChild} child circuit(s)` : ''}.
+          </div>
+          <div id="ecCommaErr" class="hidden text-[11px] text-red-400 font-semibold">🔴 Remove commas (,) from Circuit Name ID — use "&amp;" or "/" instead.</div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <label class="space-y-1"><span class="text-[var(--muted)]">Wire Override (mm² · blank = rule)</span>
+            <input id="ecWire" type="number" step="0.5" min="0" value="${c.wireOverride ?? ''}" placeholder="Rule default" class="inp w-full font-mono" />
+          </label>
+          <label class="space-y-1"><span class="text-[var(--muted)]">Earth Override (mm² · blank = rule)</span>
+            <input id="ecEarth" type="number" step="0.5" min="0" value="${c.earthOverride ?? ''}" placeholder="Rule default" class="inp w-full font-mono" />
+          </label>
+          <label class="space-y-1"><span class="text-[var(--muted)]">Protection Override</span>
+            <select id="ecProt" class="inp w-full">
+              ${prots.map(p => `<option value="${escAttr(p)}" ${c.protOverride === p ? 'selected' : ''}>${p || '(Rule Default)'}</option>`).join('')}
+            </select>
+          </label>
+          <label class="space-y-1"><span class="text-[var(--muted)]">Rating Override (A · blank = rule)</span>
+            <input id="ecRat" type="number" min="0" value="${c.ratingOverride ?? ''}" placeholder="Rule default" class="inp w-full font-mono" />
+          </label>
+        </div>
+      </div>
+      <div class="px-4 py-3 border-t border-[var(--border)] flex items-center justify-between shrink-0">
+        <button id="ecArch" class="btn-danger text-xs">Archive Circuit</button>
+        <div class="flex gap-2">
+          <button id="mCancel" class="btn text-xs">Cancel</button>
+          <button id="ecSave" class="btn-primary text-xs">Save Changes</button>
+        </div>
+      </div>
+    `);
+
+    const idInp = document.getElementById('ecNewId');
+    const commaErr = document.getElementById('ecCommaErr');
+    const saveBtn = document.getElementById('ecSave');
+    const validateId = () => {
+      const v = idInp.value.trim();
+      const bad = !v || v.includes(',');
+      commaErr.classList.toggle('hidden', !v.includes(','));
+      saveBtn.disabled = bad;
+    };
+    idInp.addEventListener('input', validateId);
+
+    document.getElementById('mClose').onclick = document.getElementById('mCancel').onclick = closeModal;
+    document.getElementById('ecArch').onclick = async () => {
+      if (!confirm(`Archive circuit ${c.way} (sets Status = Removed)?`)) return;
+      await mutate('update_circuit', { circuitKey: c.way, patch: { status: 'Removed' } }, `Archived ${c.way}`);
+      closeModal();
+    };
+    saveBtn.onclick = async () => {
+      const newId = idInp.value.trim();
+      if (!newId || newId.includes(',')) return;
+      const patch = {
+        wireOverride: parseOptNum(document.getElementById('ecWire').value),
+        earthOverride: parseOptNum(document.getElementById('ecEarth').value),
+        protOverride: document.getElementById('ecProt').value,
+        ratingOverride: parseOptNum(document.getElementById('ecRat').value),
+      };
+      if (newId !== c.id) patch.newId = newId;
+      await mutate('update_circuit', { circuitKey: c.way, patch }, newId !== c.id ? `Renamed & updated ${c.way}` : `Updated ${c.way} overrides`);
+      closeModal();
+    };
+  }
+
+  // BACKLOG #2 + v7.3 SERIES OVERRIDE: Edit Board Modal
+  function openEditBoardModal(boardName) {
+    const st = UI.data.state;
+    const pl = st.places.find(p => p.name === boardName && p.status !== 'Removed') || st.places.find(p => p.name === boardName);
+    if (!pl) return;
+    const pd = UI.data.derived.placesDerived[pl.name];
+    const seriesOpts = (st.legrandCatalog?.seriesOptions || []).map(s => s.name);
+    const refPlan = st.plan.filter(p => p.board === pl.name || p.remoteBox === pl.name).length;
+    const refHops = st.trunkHops.filter(h => h.fromPlace === pl.name || h.toPlace === pl.name).length;
+    const refCkts = st.circuits.filter(c => c.endBoard === pl.name).length;
+    const refCtrls = st.controls.filter(c => c.hostBoard === pl.name).length;
+
+    openModal(`
+      <div class="px-4 py-3 border-b border-[var(--border)] flex items-center justify-between shrink-0">
+        <span class="font-bold text-sm">✎ Edit Board: <code class="font-mono text-blue-400">${esc(pl.name)}</code></span>
+        <button id="mClose" class="btn-ghost text-xs">✕</button>
+      </div>
+      <div class="p-4 overflow-y-auto space-y-3 text-xs">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div class="space-y-1 sm:col-span-2 card2 rounded-lg p-2.5">
+            <label class="block space-y-1">
+              <span class="font-semibold">Board Suffix (<code class="font-mono">Places!B</code> · safely renames references)</span>
+              <input id="ebSuf" type="text" value="${escAttr(pl.suffix)}" class="inp w-full font-mono" />
+            </label>
+            <div id="ebNamePreview" class="text-[11px] font-mono flex flex-wrap items-center justify-between gap-1 text-[var(--muted)]"></div>
+          </div>
+
+          <label class="space-y-1 sm:col-span-2">
+            <span class="text-[var(--muted)] font-medium">Legrand Series Override (<code class="font-mono">Places!W</code>)</span>
+            <select id="ebSeries" class="inp w-full">
+              <option value="" ${!pl.seriesOverride ? 'selected' : ''}>Auto (${esc(pd?.defaultSeries || 'Tier Default')})</option>
+              ${seriesOpts.map(sn => `<option value="${escAttr(sn)}" ${pl.seriesOverride === sn ? 'selected' : ''}>${esc(sn)}</option>`).join('')}
+            </select>
+            <div id="eb9mWarn" class="hidden text-[11px] text-amber-400 font-medium">⚠️ Classic Arteor has no 9M plate — set Plate Override to 12M or pick Arteor Advance / Myrius.</div>
+          </label>
+
+          <label class="space-y-1"><span class="text-[var(--muted)]">Height (mm)</span>
+            <input id="ebHt" type="number" value="${pl.heightMm ?? ''}" placeholder="TBD" class="inp w-full font-mono" />
+          </label>
+          <label class="space-y-1"><span class="text-[var(--muted)]">Plate Override (M · Auto = ${pd?.autoPlateM || 0}M)</span>
+            <input id="ebPl" type="number" min="1" max="18" value="${pl.plateOverride ?? ''}" placeholder="Auto (${pd?.autoPlateM || 0}M)" class="inp w-full font-mono" />
+          </label>
+          <label class="space-y-1"><span class="text-[var(--muted)]">Kind</span>
+            <select id="ebKind" class="inp w-full">
+              <option value="Switchboard" ${pl.kind === 'Switchboard' ? 'selected' : ''}>Switchboard</option>
+              <option value="Remote Socket Box" ${pl.kind === 'Remote Socket Box' ? 'selected' : ''}>Remote Socket Box</option>
+            </select>
+          </label>
+          <label class="space-y-1"><span class="text-[var(--muted)]">Area (Fixed)</span>
+            <input type="text" value="${escAttr(pl.area)}" disabled class="inp w-full font-mono opacity-60" />
+          </label>
+          <label class="space-y-1 sm:col-span-2"><span class="text-[var(--muted)]">Location Description</span>
+            <input id="ebDesc" type="text" value="${escAttr(pl.desc)}" class="inp w-full" />
+          </label>
+          <label class="space-y-1 sm:col-span-2"><span class="text-[var(--muted)]">Notes</span>
+            <input id="ebNotes" type="text" value="${escAttr(pl.notes)}" class="inp w-full" />
+          </label>
+        </div>
+      </div>
+      <div class="px-4 py-3 border-t border-[var(--border)] flex items-center justify-between shrink-0">
+        <button id="ebArch" class="btn-danger text-xs">Archive Board</button>
+        <div class="flex gap-2">
+          <button id="mCancel" class="btn text-xs">Cancel</button>
+          <button id="ebSave" class="btn-primary text-xs">Save Board</button>
+        </div>
+      </div>
+    `);
+
+    const sufInp = document.getElementById('ebSuf');
+    const prevEl = document.getElementById('ebNamePreview');
+    const serSel = document.getElementById('ebSeries');
+    const plInp = document.getElementById('ebPl');
+    const warn9m = document.getElementById('eb9mWarn');
+
+    const updatePreview = () => {
+      const clean = sufInp.value.trim().replace(/\s+/g, '_');
+      const full = pl.area === 'ALL' ? clean : `${pl.area}_${clean}`;
+      const changed = clean && full !== pl.name;
+      prevEl.innerHTML = changed
+        ? `<span>Place Name (Auto): <strong class="text-emerald-400">${esc(pl.name)} → ${esc(full)}</strong></span><span>Cascades to ${refPlan} pts · ${refHops} hops · ${refCkts} ckts · ${refCtrls} ctrls</span>`
+        : `<span>Place Name (Auto): <strong class="text-[var(--fg)]">${esc(full || pl.name)}</strong></span><span>${refPlan} pts · ${refHops} hops</span>`;
+      const effSer = serSel.value || pd?.defaultSeries || '';
+      const effPlate = parseOptNum(plInp.value) || pd?.autoPlateM || 0;
+      warn9m.classList.toggle('hidden', !(effSer.startsWith('Arteor · ') && effPlate === 9));
+    };
+    updatePreview();
+    sufInp.addEventListener('input', updatePreview);
+    serSel.addEventListener('change', updatePreview);
+    plInp.addEventListener('input', updatePreview);
+
+    document.getElementById('mClose').onclick = document.getElementById('mCancel').onclick = closeModal;
+    document.getElementById('ebArch').onclick = async () => {
+      if (!confirm(`Archive ${pl.name}? (Requires 0 active points, controls, hops, or circuits referencing it)`)) return;
+      await mutate('remove_board', { boardName: pl.name }, `Archived ${pl.name}`);
+      closeModal();
+    };
+    document.getElementById('ebSave').onclick = async () => {
+      const newSuf = sufInp.value.trim();
+      if (!newSuf) return showToast('Board suffix cannot be blank', 'err');
+      const res = await mutate('update_board', {
+        boardName: pl.name,
+        patch: {
+          suffix: newSuf,
+          seriesOverride: serSel.value,
+          heightMm: parseOptNum(document.getElementById('ebHt').value),
+          plateOverride: parseOptNum(plInp.value),
+          kind: document.getElementById('ebKind').value,
+          desc: document.getElementById('ebDesc').value,
+          notes: document.getElementById('ebNotes').value,
+        }
+      }, `Updated ${pl.name}`);
+      if (UI.selectedPlateBoard === pl.name && res?.name) UI.selectedPlateBoard = res.name;
+      renderAll();
+      closeModal();
+    };
+  }
+
+  // BACKLOG #3 & #4: Edit Module / Point Modal (Force-New-Circuit Toggle + Clearer Labels + Board Slot Input)
+  function openEditPointModal(pointName) {
+    const st = UI.data.state;
+    const pt = st.plan.find(p => p.pointName === pointName && p.status !== 'Removed') || st.plan.find(p => p.pointName === pointName);
+    if (!pt) return;
+    const presets = Object.keys(st.lists.presets);
+    const equips = Object.keys(st.equipment);
+    const supplyClasses = Object.keys(st.lists.supplyClasses).filter(k => !k.includes('Feeder'));
+    const curCkt = st.circuits.find(c => c.id === pt.circuitId);
+    const activeCkts = st.circuits.filter(c => c.status !== 'Removed' && !UI.data.derived.circuitsDerived[c.id]?.isFeeder);
+    const activeBoards = st.places.filter(p => p.status !== 'Removed' && (p.kind === 'Switchboard' || p.kind === 'Remote Socket Box'));
+    const initDistStr = pt.distMm != null ? String(round2(pt.distMm / 1000)) : '';
+
+    openModal(`
+      <div class="px-4 py-3 border-b border-[var(--border)] flex items-center justify-between shrink-0">
+        <span class="font-bold text-sm">✎ Edit Module / Point: <code class="font-mono text-blue-400">${esc(pt.pointName)}</code></span>
+        <button id="mClose" class="btn-ghost text-xs">✕</button>
+      </div>
+      <div class="p-4 overflow-y-auto space-y-3 text-xs">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div class="space-y-1">
+            <label class="block space-y-1">
+              <span class="text-[var(--muted)] font-medium">Point Suffix / Name (<code class="font-mono">Plan!D</code>)</span>
+              <input id="epSuf" type="text" value="${escAttr(pt.suffix)}" class="inp w-full font-mono" />
+            </label>
+            <div id="epNamePrev" class="text-[11px] text-[var(--muted)]"></div>
+          </div>
+
+          <div class="space-y-1">
+            <label class="block space-y-1">
+              <span class="text-[var(--muted)] font-medium">Host Switchboard / Box (<code class="font-mono">Plan!B</code>)</span>
+              <select id="epBoard" class="inp w-full font-mono">
+                ${activeBoards.map(b => `<option value="${escAttr(b.name)}" ${b.name === pt.board ? 'selected' : ''}>${esc(b.name)} (${b.kind === 'Remote Socket Box' ? 'Rem Box' : 'SB'})</option>`).join('')}
+              </select>
+            </label>
+            <div class="text-[11px] text-[var(--muted)]">Physical board hosting this switch/point.</div>
+          </div>
+
+          <label class="space-y-1"><span class="text-[var(--muted)] font-medium">Device Type / Preset</span>
+            <select id="epPreset" class="inp w-full">
+              ${presets.map(pr => `<option value="${escAttr(pr)}" ${pr === pt.preset ? 'selected' : ''}>${esc(pr)}</option>`).join('')}
+            </select>
+          </label>
+
+          <label class="space-y-1"><span class="text-[var(--muted)] font-medium">Attached Equipment (Catalog)</span>
+            <select id="epEquip" class="inp w-full">
+              <option value="">(None — use preset default W)</option>
+              ${equips.map(eq => {
+                const info = st.equipment[eq];
+                return `<option value="${escAttr(eq)}" ${eq === pt.equipment ? 'selected' : ''}>${esc(eq)} (${info.watts}W · ${fmtRs(info.price)})</option>`;
+              }).join('')}
+            </select>
+          </label>
+
+          <!-- Backlog #4: Fixture Qty, Wire Distance & Board Slot (#) in 3-col strip + Full-Width Assigned Circuit -->
+          <div class="sm:col-span-2 grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div class="space-y-1">
+              <label class="block space-y-1">
+                <span class="text-[var(--muted)] font-medium">Fixture Qty (<code class="font-mono">Plan!L</code>)</span>
+                <input id="epQty" type="number" min="1" value="${pt.qty ?? ''}" placeholder="1" class="inp w-full font-mono" />
+              </label>
+              <div class="text-[11px] text-[var(--muted)]">Lights/fixtures on this 1 switch (e.g. 8 COBs; blank = 1).</div>
+            </div>
+
+            <div class="space-y-1">
+              <label class="block space-y-1">
+                <span class="text-[var(--muted)] font-medium">Wire Distance (m · <code class="font-mono">Plan!M</code>)</span>
+                <input id="epDist" type="number" step="0.1" min="0" value="${initDistStr}" placeholder="Blank / 0m on-board" class="inp w-full font-mono" />
+              </label>
+              <div class="text-[11px] text-[var(--muted)]">SB to fixture/remote box; leave blank for on-board sockets.</div>
+            </div>
+
+            <div class="space-y-1">
+              <label class="block space-y-1">
+                <span class="text-[var(--muted)] font-medium">Board Slot (# · <code class="font-mono">Plan!C</code>)</span>
+                <input id="epSlot" type="number" min="1" value="${pt.slot ?? ''}" placeholder="Auto" class="inp w-full font-mono" />
+              </label>
+              <div class="text-[11px] text-[var(--muted)]">Left-to-right plate order (also draggable in Tab 2).</div>
+            </div>
+          </div>
+
+          <label class="space-y-1 sm:col-span-2"><span class="text-[var(--muted)] font-medium">Assigned Circuit (<code class="font-mono">Plan!G</code>)</span>
+            <select id="epCkt" class="inp w-full font-mono text-xs">
+              ${activeCkts.map(c => `<option value="${escAttr(c.id)}" ${c.id === pt.circuitId ? 'selected' : ''}>${esc(c.way)} · ${esc(c.id)}</option>`).join('')}
+            </select>
+          </label>
+        </div>
+
+        <!-- Backlog #3: Explicit Supply Flip with Reuse vs. Force New Dedicated Circuit -->
+        <div class="card2 rounded-xl p-3 space-y-2.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div class="font-semibold">Quick Supply Flip for This Module</div>
+              <div class="text-[11px] text-[var(--muted)]">Move this module onto Inverter or Mains power cleanly</div>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <select id="epQuickSup" class="inp text-xs py-1">
+                ${supplyClasses.map(sc => `<option value="${escAttr(sc)}" ${curCkt && curCkt.supplyClass === sc ? 'selected' : ''}>${esc(sc)}</option>`).join('')}
+              </select>
+              <button id="epFlipSupBtn" class="btn-primary text-xs py-1">Apply Supply</button>
+            </div>
+          </div>
+          <div class="space-y-1.5 pt-1 border-t border-[var(--border)]/70">
+            <label class="flex items-start gap-2 cursor-pointer">
+              <input type="radio" name="epSupMode" value="reuse" checked class="mt-0.5 accent-blue-500" />
+              <span id="epReuseLbl" class="leading-snug"></span>
+            </label>
+            <label class="flex items-start gap-2 cursor-pointer">
+              <input type="radio" name="epSupMode" value="force-new" class="mt-0.5 accent-blue-500" />
+              <span class="leading-snug"><strong>Create a brand-new dedicated circuit</strong> for this module (e.g. isolating Fridge onto its own Inverter circuit)</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <label class="space-y-1"><span class="text-[var(--muted)]">Watts Override (W, optional)</span>
+            <input id="epWatts" type="number" min="0" value="${pt.wattsOverride ?? ''}" placeholder="Auto" class="inp w-full font-mono" />
+          </label>
+          <label class="space-y-1"><span class="text-[var(--muted)]">Wire Size Override (mm², optional)</span>
+            <input id="epWireSz" type="number" step="0.5" min="0" value="${pt.wireSizeOverride ?? ''}" placeholder="Auto" class="inp w-full font-mono" />
+          </label>
+          <label class="space-y-1 sm:col-span-2"><span class="text-[var(--muted)]">Notes</span>
+            <input id="epNotes" type="text" value="${escAttr(pt.notes)}" class="inp w-full" />
+          </label>
+        </div>
+      </div>
+      <div class="px-4 py-3 border-t border-[var(--border)] flex items-center justify-between shrink-0">
+        <button id="epArchive" class="btn-danger text-xs">Archive Point</button>
+        <div class="flex gap-2">
+          <button id="mCancel" class="btn text-xs">Cancel</button>
+          <button id="epSave" class="btn-primary text-xs">Save Changes</button>
+        </div>
+      </div>
+    `);
+
+    const sufInp = document.getElementById('epSuf');
+    const bdSel = document.getElementById('epBoard');
+    const namePrev = document.getElementById('epNamePrev');
+    const supSel = document.getElementById('epQuickSup');
+    const reuseLbl = document.getElementById('epReuseLbl');
+
+    const refreshPointPreview = () => {
+      const resName = calcPointName(bdSel.value, sufInp.value);
+      const hasUnder = sufInp.value.includes('_');
+      namePrev.innerHTML = `Point ID (<code class="font-mono">Plan!E</code>): <strong class="font-mono text-[var(--fg)]">${esc(resName)}</strong> · ${hasUnder ? 'custom ID (contains _)' : 'auto-prefixed with Board_'}`;
+    };
+    const refreshReuseHint = () => {
+      const targetSc = supSel.value;
+      const boardCids = new Set(st.plan.filter(p => p.status !== 'Removed' && p.board === pt.board).map(p => p.circuitId));
+      const existing = st.circuits.find(c => c.status !== 'Removed' && boardCids.has(c.id) && c.supplyClass === targetSc);
+      reuseLbl.innerHTML = existing
+        ? `<strong>(Recommended) Reuse matching circuit</strong> on ${esc(pt.board)}: <code class="font-mono text-blue-400">${esc(existing.way)}</code> (${esc(existing.id.split(' · ')[1] || existing.id)})`
+        : `<strong>(Recommended) Reuse matching circuit</strong> on ${esc(pt.board)} if available <span class="text-[var(--muted)]">(none found — will create a new circuit automatically)</span>`;
+    };
+    refreshPointPreview();
+    refreshReuseHint();
+    sufInp.addEventListener('input', refreshPointPreview);
+    bdSel.addEventListener('change', refreshPointPreview);
+    supSel.addEventListener('change', refreshReuseHint);
+
+    document.getElementById('mClose').onclick = document.getElementById('mCancel').onclick = closeModal;
+    document.getElementById('epFlipSupBtn').onclick = async () => {
+      const forceNew = document.querySelector('input[name="epSupMode"]:checked')?.value === 'force-new';
+      const res = await mutate('change_module_supply', {
+        pointName: pt.pointName,
+        targetSupplyClass: supSel.value,
+        createNewIfMissing: true,
+        forceNewCircuit: forceNew,
+      }, forceNew ? `Created dedicated circuit for ${pt.pointName}` : `Updated ${pt.pointName} supply`);
+      if (res?.circuit?.way) showToast(`${pt.pointName} → ${res.circuit.way}${res.created ? ' (new circuit)' : ' (reused)'}`, 'ok');
+      closeModal();
+    };
+    document.getElementById('epArchive').onclick = async () => {
+      if (!confirm(`Archive ${pt.pointName} (sets Status = Removed)?`)) return;
+      await mutate('remove_point', { pointName: pt.pointName }, `Archived ${pt.pointName}`);
+      closeModal();
+    };
+    document.getElementById('epSave').onclick = async () => {
+      const newSuf = sufInp.value.trim();
+      if (!newSuf) return showToast('Point suffix cannot be blank', 'err');
+      const distRaw = document.getElementById('epDist').value.trim();
+      const qtyRaw = document.getElementById('epQty').value.trim();
+      const slotRaw = document.getElementById('epSlot').value.trim();
+
+      const patch = {
+        board: bdSel.value,
+        preset: document.getElementById('epPreset').value,
+        equipment: document.getElementById('epEquip').value,
+        qty: qtyRaw === '' ? null : Math.max(1, Math.round(Number(qtyRaw))),
+        slot: slotRaw === '' ? null : Math.max(1, Math.round(Number(slotRaw))),
+        circuitId: document.getElementById('epCkt').value,
+        wattsOverride: parseOptNum(document.getElementById('epWatts').value),
+        wireSizeOverride: parseOptNum(document.getElementById('epWireSz').value),
+        notes: document.getElementById('epNotes').value,
+      };
+      if (newSuf !== pt.suffix) patch.suffix = newSuf;
+      if (distRaw !== initDistStr) {
+        patch.distM = distRaw === '' ? null : Math.max(0, parseFloat(distRaw));
+      }
+      await mutate('update_point', { pointName: pt.pointName, patch }, `Saved ${pt.pointName}`);
+      closeModal();
+    };
+  }
+
+  // NEW: Edit Control Modal (fixes dead Ctrl click in Tab 2 & Controls!J cards in Tab 1)
+  function openEditControlModal(controlName) {
+    const st = UI.data.state;
+    const ct = st.controls.find(c => c.name === controlName);
+    if (!ct) return;
+    const actions = Object.keys(st.lists.controlActions || {});
+    openModal(`
+      <div class="px-4 py-3 border-b border-[var(--border)] flex items-center justify-between shrink-0">
+        <span class="font-bold text-sm">✎ Edit Extra Control: <code class="font-mono text-amber-400">${esc(ct.name)}</code></span>
+        <button id="mClose" class="btn-ghost text-xs">✕</button>
+      </div>
+      <div class="p-4 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+        <div class="sm:col-span-2 card2 rounded-lg p-2 text-[11px] text-[var(--muted)]">
+          Hosted on <strong class="font-mono text-[var(--fg)]">${esc(ct.hostBoard)}</strong> · Controls point <strong class="font-mono text-[var(--fg)]">${esc(ct.controlsPoint)}</strong>
+        </div>
+        <label class="space-y-1"><span class="text-[var(--muted)]">Action / Device</span>
+          <select id="ectAct" class="inp w-full">
+            ${actions.map(a => `<option value="${escAttr(a)}" ${a === ct.action ? 'selected' : ''}>${esc(a)}</option>`).join('')}
+          </select>
+        </label>
+        <label class="space-y-1"><span class="text-[var(--muted)]">Board Slot (# · <code class="font-mono">Controls!D</code>)</span>
+          <input id="ectSlot" type="number" min="1" value="${ct.slot ?? ''}" placeholder="Auto" class="inp w-full font-mono" />
+        </label>
+        <label class="space-y-1"><span class="text-[var(--muted)]">Link Wire Distance (m · <code class="font-mono">Controls!J</code>)</span>
+          <input id="ectDist" type="number" step="0.1" min="0" value="${ct.linkDistMm != null ? round2(ct.linkDistMm / 1000) : ''}" placeholder="0" class="inp w-full font-mono" />
+        </label>
+        <label class="space-y-1"><span class="text-[var(--muted)]">Replaces Main Switch?</span>
+          <select id="ectRep" class="inp w-full">
+            <option value="No" ${ct.replacesMain !== 'Yes' ? 'selected' : ''}>No (2-Way / Extra Switch)</option>
+            <option value="Yes" ${ct.replacesMain === 'Yes' ? 'selected' : ''}>Yes (Moved Switch)</option>
+          </select>
+        </label>
+        <label class="space-y-1 sm:col-span-2"><span class="text-[var(--muted)]">Notes</span>
+          <input id="ectNotes" type="text" value="${escAttr(ct.notes)}" class="inp w-full" />
+        </label>
+      </div>
+      <div class="px-4 py-3 border-t border-[var(--border)] flex items-center justify-between shrink-0">
+        <button id="ectArch" class="btn-danger text-xs">Archive Control</button>
+        <div class="flex gap-2">
+          <button id="mCancel" class="btn text-xs">Cancel</button>
+          <button id="ectSave" class="btn-primary text-xs">Save Control</button>
+        </div>
+      </div>
+    `);
+    document.getElementById('mClose').onclick = document.getElementById('mCancel').onclick = closeModal;
+    document.getElementById('ectArch').onclick = async () => {
+      if (!confirm(`Archive control ${ct.name}?`)) return;
+      await mutate('update_control', { controlName: ct.name, patch: { status: 'Removed' } }, `Archived ${ct.name}`);
+      closeModal();
+    };
+    document.getElementById('ectSave').onclick = async () => {
+      const distVal = parseOptNum(document.getElementById('ectDist').value);
+      await mutate('update_control', {
+        controlName: ct.name,
+        patch: {
+          action: document.getElementById('ectAct').value,
+          slot: parseOptNum(document.getElementById('ectSlot').value),
+          linkDistMm: distVal === null ? null : Math.round(Math.max(0, distVal) * 1000),
+          replacesMain: document.getElementById('ectRep').value,
+          notes: document.getElementById('ectNotes').value,
+        }
+      }, `Updated ${ct.name}`);
+      closeModal();
+    };
+  }
+
+  function openSplitBoardModal(boardName) {
+    const st = UI.data.state;
+    const der = UI.data.derived;
+    const pts = st.plan.filter(p => p.status !== 'Removed' && p.board === boardName);
+    const supplyClasses = Object.keys(st.lists.supplyClasses).filter(k => !k.includes('Feeder'));
+    const half = Math.ceil(pts.length / 2);
+
+    openModal(`
+      <div class="px-4 py-3 border-b border-[var(--border)] flex items-center justify-between shrink-0">
+        <span class="font-bold text-sm">✂ Split Switchboard: <code class="font-mono text-blue-400">${esc(boardName)}</code></span>
+        <button id="mClose" class="btn-ghost text-xs">✕</button>
+      </div>
+      <div class="p-4 overflow-y-auto space-y-3 text-xs">
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <label class="space-y-1"><span class="text-[var(--muted)]">New Board Name</span>
+            <input id="spNewName" type="text" value="${escAttr(boardName + '_2')}" class="inp w-full font-mono" />
+          </label>
+          <label class="space-y-1"><span class="text-[var(--muted)]">Split Mode</span>
+            <select id="spMode" class="inp w-full">
+              <option value="chain">Trunk Chain (${esc(boardName)} → New)</option>
+              <option value="y-branch">Y-Branch (DB → New)</option>
+              <option value="new-circuit">⚡ Create New Dedicated Circuit</option>
+            </select>
+          </label>
+          <label class="space-y-1"><span class="text-[var(--muted)]">Hop / Trunk Length (m)</span>
+            <input id="spHopM" type="number" step="0.1" min="0" value="1.5" class="inp w-full font-mono" />
+          </label>
+        </div>
+
+        <div id="spNewCktBox" class="hidden card2 rounded-lg p-2.5 grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <label class="space-y-1"><span class="text-[var(--muted)]">New Circuit Supply Class</span>
+            <select id="spSupply" class="inp w-full">
+              ${supplyClasses.map(sc => `<option value="${escAttr(sc)}" ${sc.includes('(P)') ? 'selected' : ''}>${esc(sc)}</option>`).join('')}
+            </select>
+          </label>
+          <label class="space-y-1"><span class="text-[var(--muted)]">New Circuit Label</span>
+            <input id="spLabel" type="text" value="${escAttr(boardName + ' Split')}" class="inp w-full" />
+          </label>
+          <label class="space-y-1"><span class="text-[var(--muted)]">Route / Conduit Group</span>
+            <input id="spGroup" type="text" placeholder="Leave blank for own pipe" class="inp w-full" />
+          </label>
+        </div>
+
+        <div class="space-y-1.5">
+          <div class="flex items-center justify-between">
+            <span class="font-medium text-[var(--muted)]">Select points/modules moving to the new board:</span>
+            <span id="spPreview" class="font-mono font-bold text-blue-400"></span>
+          </div>
+          <div class="max-h-52 overflow-y-auto card2 rounded-lg p-2 space-y-1">
+            ${pts.map((p, i) => {
+              const pc = der.planCalc[p.pointName];
+              const mW = pc.swM + (pc.isRemoteBox ? 0 : pc.sockM);
+              return `
+                <label class="flex items-center justify-between gap-2 py-0.5 cursor-pointer">
+                  <span class="flex items-center gap-2 min-w-0">
+                    <input type="checkbox" class="sp-chk accent-blue-500" value="${escAttr(p.pointName)}" data-mw="${mW}" ${i >= half ? 'checked' : ''} />
+                    <span class="font-mono font-semibold shrink-0">${esc(p.pointName)}</span>
+                    <span class="text-[var(--muted)] truncate">${esc(p.equipment || p.preset)}</span>
+                  </span>
+                  <span class="font-mono tnum text-[var(--muted)] shrink-0">${mW}M · ${pc.totalWatts}W</span>
+                </label>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      </div>
+      <div class="px-4 py-3 border-t border-[var(--border)] flex justify-end gap-2 shrink-0">
+        <button id="mCancel" class="btn text-xs">Cancel</button>
+        <button id="spApply" class="btn-primary text-xs">Apply Split</button>
+      </div>
+    `);
+
+    const upd = () => {
+      let aM = 0, bM = 0;
+      document.querySelectorAll('.sp-chk').forEach(c => {
+        const w = Number(c.dataset.mw) || 0;
+        if (c.checked) bM += w; else aM += w;
+      });
+      document.getElementById('spPreview').textContent = `${boardName}: ${aM}M | New Board: ${bM}M`;
+    };
+    upd();
+    document.querySelectorAll('.sp-chk').forEach(c => c.addEventListener('change', upd));
+    document.getElementById('spMode').addEventListener('change', e => {
+      document.getElementById('spNewCktBox').classList.toggle('hidden', e.target.value !== 'new-circuit');
+    });
+    document.getElementById('mClose').onclick = document.getElementById('mCancel').onclick = closeModal;
+    document.getElementById('spApply').onclick = async () => {
+      const moved = Array.from(document.querySelectorAll('.sp-chk:checked')).map(x => x.value);
+      const hopVal = parseOptNum(document.getElementById('spHopM').value);
+      await mutate('split_board', {
+        parentBoard: boardName,
+        newSuffix: document.getElementById('spNewName').value.trim(),
+        mode: document.getElementById('spMode').value,
+        hopM: hopVal === null ? 1.5 : Math.max(0, hopVal),
+        movePointNames: moved,
+        newCircuitSupplyClass: document.getElementById('spSupply').value,
+        newCircuitLabel: document.getElementById('spLabel').value.trim(),
+        newCircuitRouteGroup: document.getElementById('spGroup').value.trim(),
+      }, `Split ${boardName} successfully`);
+      closeModal();
+    };
+  }
+
+  function openMakeRemoteModal(pointName) {
+    const st = UI.data.state;
+    const pt = st.plan.find(p => p.pointName === pointName && p.status !== 'Removed');
+    if (!pt) return;
+    const area = st.places.find(p => p.name === pt.board)?.area || '';
+    const existingBoxes = st.places.filter(p => p.status !== 'Removed' && p.kind === 'Remote Socket Box' && p.area === area);
+
+    openModal(`
+      <div class="px-4 py-3 border-b border-[var(--border)] flex items-center justify-between shrink-0">
+        <span class="font-bold text-sm">↗ Make Socket Remote: <code class="font-mono text-blue-400">${esc(pointName)}</code></span>
+        <button id="mClose" class="btn-ghost text-xs">✕</button>
+      </div>
+      <div class="p-4 overflow-y-auto grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+        <label class="space-y-1"><span class="text-[var(--muted)]">Target Remote Box Name</span>
+          <input id="rmBox" type="text" value="${escAttr(pointName + '_Box')}" class="inp w-full font-mono" />
+          ${existingBoxes.length ? `<select id="rmExist" class="inp w-full mt-1"><option value="">…or reuse existing</option>${existingBoxes.map(b => `<option value="${escAttr(b.name)}">${esc(b.name)}</option>`).join('')}</select>` : ''}
+        </label>
+        <label class="space-y-1"><span class="text-[var(--muted)]">Drop Distance (m · Plan!M)</span>
+          <input id="rmDist" type="number" step="0.1" min="0" value="1.5" class="inp w-full font-mono" />
+        </label>
+        <label class="space-y-1"><span class="text-[var(--muted)]">Switch Placement</span>
+          <select id="rmSw" class="inp w-full">
+            <option value="sb">Switch stays on ${esc(pt.board)}</option>
+            <option value="unsw">Unswitched at Remote Box</option>
+          </select>
+        </label>
+      </div>
+      <div class="px-4 py-3 border-t border-[var(--border)] flex justify-end gap-2 shrink-0">
+        <button id="mCancel" class="btn text-xs">Cancel</button>
+        <button id="rmApply" class="btn-primary text-xs">Make Remote</button>
+      </div>
+    `);
+    document.getElementById('rmExist')?.addEventListener('change', e => { if (e.target.value) document.getElementById('rmBox').value = e.target.value; });
+    document.getElementById('mClose').onclick = document.getElementById('mCancel').onclick = closeModal;
+    document.getElementById('rmApply').onclick = async () => {
+      const distVal = parseOptNum(document.getElementById('rmDist').value);
+      await mutate('make_socket_remote', {
+        pointName,
+        targetBoxName: document.getElementById('rmBox').value.trim(),
+        distM: distVal === null ? 1.0 : Math.max(0, distVal),
+        switchAtSB: document.getElementById('rmSw').value === 'sb',
+      }, `Moved ${pointName} to remote box`);
+      closeModal();
+    };
+  }
+
+  function openAddPointModal(boardName) {
+    const st = UI.data.state;
+    const der = UI.data.derived;
+    const presets = Object.keys(st.lists.presets);
+    const equips = Object.keys(st.equipment);
+    const boardCkts = der.placesDerived[boardName]?.circuits || [];
+    const activeCkts = st.circuits.filter(c => c.status !== 'Removed' && !der.circuitsDerived[c.id]?.isFeeder);
+    const defaultCktId = boardCkts[0] || (activeCkts[0]?.id || '');
+
+    openModal(`
+      <div class="px-4 py-3 border-b border-[var(--border)] flex items-center justify-between shrink-0">
+        <span class="font-bold text-sm">+ Add Module / Point on <code class="font-mono text-blue-400">${esc(boardName)}</code></span>
+        <button id="mClose" class="btn-ghost text-xs">✕</button>
+      </div>
+      <div class="p-4 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+        <div class="space-y-1">
+          <label class="block space-y-1"><span class="text-[var(--muted)]">Point Suffix (e.g. 5, NewSkt1, DLR_CL10)</span>
+            <input id="apSuf" type="text" placeholder="e.g. 5" class="inp w-full font-mono" />
+          </label>
+          <div id="apNamePrev" class="text-[11px] text-[var(--muted)]">Point ID: <code class="font-mono">${esc(boardName)}_…</code></div>
+        </div>
+        <label class="space-y-1"><span class="text-[var(--muted)]">Type / Preset</span>
+          <select id="apPreset" class="inp w-full">
+            ${presets.map(pr => `<option value="${escAttr(pr)}">${esc(pr)}</option>`).join('')}
+          </select>
+        </label>
+        <label class="space-y-1 sm:col-span-2"><span class="text-[var(--muted)]">Circuit</span>
+          <select id="apCkt" class="inp w-full font-mono">
+            ${activeCkts.map(c => `<option value="${escAttr(c.id)}" ${c.id === defaultCktId ? 'selected' : ''}>${esc(c.way)} · ${esc(c.id)}</option>`).join('')}
+          </select>
+        </label>
+        <label class="space-y-1"><span class="text-[var(--muted)]">Equipment (Optional)</span>
+          <select id="apEquip" class="inp w-full">
+            <option value="">(None — preset default)</option>
+            ${equips.map(eq => `<option value="${escAttr(eq)}">${esc(eq)} (${st.equipment[eq].watts}W)</option>`).join('')}
+          </select>
+        </label>
+        <div class="grid grid-cols-2 gap-2">
+          <label class="space-y-1"><span class="text-[var(--muted)]">Distance (m)</span>
+            <input id="apDist" type="number" step="0.1" min="0" placeholder="Blank / 0" class="inp w-full font-mono" />
+          </label>
+          <label class="space-y-1"><span class="text-[var(--muted)]">Board Slot (#)</span>
+            <input id="apSlot" type="number" min="1" placeholder="Auto" class="inp w-full font-mono" />
+          </label>
+        </div>
+      </div>
+      <div class="px-4 py-3 border-t border-[var(--border)] flex justify-end gap-2 shrink-0">
+        <button id="mCancel" class="btn text-xs">Cancel</button>
+        <button id="apAdd" class="btn-primary text-xs">Add Point</button>
+      </div>
+    `);
+
+    const sufInp = document.getElementById('apSuf');
+    sufInp.addEventListener('input', () => {
+      document.getElementById('apNamePrev').innerHTML = `Point ID (<code class="font-mono">Plan!E</code>): <strong class="font-mono text-[var(--fg)]">${esc(calcPointName(boardName, sufInp.value))}</strong>`;
+    });
+    document.getElementById('mClose').onclick = document.getElementById('mCancel').onclick = closeModal;
+    document.getElementById('apAdd').onclick = async () => {
+      const suf = sufInp.value.trim();
+      if (!suf) return showToast('Enter a suffix', 'err');
+      await mutate('add_point', {
+        board: boardName,
+        suffix: suf,
+        preset: document.getElementById('apPreset').value,
+        circuitKey: document.getElementById('apCkt').value,
+        equipment: document.getElementById('apEquip').value,
+        distM: parseOptNum(document.getElementById('apDist').value),
+        slot: parseOptNum(document.getElementById('apSlot').value),
+      }, `Added ${calcPointName(boardName, suf)}`);
+      closeModal();
+    };
+  }
+
+  function openAddBoardModal() {
+    const st = UI.data.state;
+    const rooms = Object.values(st.lists.rooms).filter(r => r.code !== 'ALL');
+    const seriesOpts = (st.legrandCatalog?.seriesOptions || []).map(s => s.name);
+
+    openModal(`
+      <div class="px-4 py-3 border-b border-[var(--border)] flex items-center justify-between shrink-0">
+        <span class="font-bold text-sm">+ Add New Switchboard / Remote Box</span>
+        <button id="mClose" class="btn-ghost text-xs">✕</button>
+      </div>
+      <div class="p-4 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+        <label class="space-y-1"><span class="text-[var(--muted)]">Room / Area</span>
+          <select id="abArea" class="inp w-full font-mono">
+            ${rooms.map(r => `<option value="${escAttr(r.code)}">${esc(r.code)} — ${esc(r.name)} (${r.floor})</option>`).join('')}
+          </select>
+        </label>
+        <label class="space-y-1"><span class="text-[var(--muted)]">Board Suffix</span>
+          <input id="abSuf" type="text" placeholder="e.g. Side2, CounterB" class="inp w-full font-mono" />
+        </label>
+        <label class="space-y-1"><span class="text-[var(--muted)]">Kind</span>
+          <select id="abKind" class="inp w-full">
+            <option value="Switchboard">Switchboard</option>
+            <option value="Remote Socket Box">Remote Socket Box</option>
+          </select>
+        </label>
+        <label class="space-y-1"><span class="text-[var(--muted)]">Height (mm)</span>
+          <input id="abHt" type="number" value="1200" class="inp w-full font-mono" />
+        </label>
+        <label class="space-y-1 sm:col-span-2"><span class="text-[var(--muted)]">Legrand Series Override (Optional · Places!W)</span>
+          <select id="abSeries" class="inp w-full">
+            <option value="">Auto (Tier 1/2 Project Default)</option>
+            ${seriesOpts.map(sn => `<option value="${escAttr(sn)}">${esc(sn)}</option>`).join('')}
+          </select>
+        </label>
+        <label class="space-y-1 sm:col-span-2"><span class="text-[var(--muted)]">Location Description</span>
+          <input id="abDesc" type="text" placeholder="e.g. Kitchen side counter switchboard" class="inp w-full" />
+        </label>
+      </div>
+      <div class="px-4 py-3 border-t border-[var(--border)] flex justify-end gap-2 shrink-0">
+        <button id="mCancel" class="btn text-xs">Cancel</button>
+        <button id="abAdd" class="btn-primary text-xs">Create Board</button>
+      </div>
+    `);
+    document.getElementById('mClose').onclick = document.getElementById('mCancel').onclick = closeModal;
+    document.getElementById('abAdd').onclick = async () => {
+      const suf = document.getElementById('abSuf').value.trim();
+      if (!suf) return showToast('Enter a suffix', 'err');
+      await mutate('add_board', {
+        area: document.getElementById('abArea').value,
+        suffix: suf,
+        kind: document.getElementById('abKind').value,
+        heightMm: parseOptNum(document.getElementById('abHt').value),
+        seriesOverride: document.getElementById('abSeries').value,
+        desc: document.getElementById('abDesc').value.trim(),
+      }, `Created board`);
+      closeModal();
+    };
+  }
+
+  function openNewCircuitModal(group) {
+    const st = UI.data.state;
+    const supplyClasses = Object.keys(st.lists.supplyClasses).filter(k => !k.includes('Feeder'));
+    const sbs = st.places.filter(p => p.status !== 'Removed' && p.kind === 'Switchboard');
+    openModal(`
+      <div class="px-4 py-3 border-b border-[var(--border)] flex items-center justify-between shrink-0">
+        <span class="font-bold text-sm">+ Create New Circuit on ${esc(group.originDb)}</span>
+        <button id="mClose" class="btn-ghost text-xs">✕</button>
+      </div>
+      <div class="p-4 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+        <label class="space-y-1"><span class="text-[var(--muted)]">Origin DB</span>
+          <select id="ncDb" class="inp w-full font-mono">
+            ${['DB1', 'DB2', 'DB3', 'DB4'].map(d => `<option value="${d}" ${d === group.originDb ? 'selected' : ''}>${d}</option>`).join('')}
+          </select>
+        </label>
+        <label class="space-y-1"><span class="text-[var(--muted)]">Target / End Switchboard</span>
+          <select id="ncEnd" class="inp w-full font-mono">
+            ${sbs.map(b => `<option value="${escAttr(b.name)}">${esc(b.name)}</option>`).join('')}
+          </select>
+        </label>
+        <label class="space-y-1"><span class="text-[var(--muted)]">Supply Class</span>
+          <select id="ncSup" class="inp w-full">
+            ${supplyClasses.map(sc => `<option value="${escAttr(sc)}">${esc(sc)}</option>`).join('')}
+          </select>
+        </label>
+        <label class="space-y-1"><span class="text-[var(--muted)]">Trunk Length (m)</span>
+          <input id="ncLen" type="number" step="0.1" min="0" value="6.0" class="inp w-full font-mono" />
+        </label>
+        <label class="space-y-1"><span class="text-[var(--muted)]">Circuit Short Label (no commas)</span>
+          <input id="ncLbl" type="text" placeholder="e.g. KIT Dedicated Fridge" class="inp w-full" />
+        </label>
+        <label class="space-y-1"><span class="text-[var(--muted)]">Route / Conduit Group</span>
+          <input id="ncGrp" type="text" value="${escAttr(group.key)}" class="inp w-full" />
+        </label>
+      </div>
+      <div class="px-4 py-3 border-t border-[var(--border)] flex justify-end gap-2 shrink-0">
+        <button id="mCancel" class="btn text-xs">Cancel</button>
+        <button id="ncAdd" class="btn-primary text-xs">Create Circuit</button>
+      </div>
+    `);
+    document.getElementById('mClose').onclick = document.getElementById('mCancel').onclick = closeModal;
+    document.getElementById('ncAdd').onclick = async () => {
+      const lbl = document.getElementById('ncLbl').value.trim();
+      if (!lbl) return showToast('Enter a circuit label', 'err');
+      const lenVal = parseOptNum(document.getElementById('ncLen').value);
+      await mutate('create_circuit', {
+        originDb: document.getElementById('ncDb').value,
+        endBoard: document.getElementById('ncEnd').value,
+        supplyClass: document.getElementById('ncSup').value,
+        label: lbl,
+        routeGroup: document.getElementById('ncGrp').value.trim(),
+        estTrunkM: lenVal === null ? 5.0 : Math.max(0, lenVal),
+      }, `Created new circuit`);
+      closeModal();
+    };
+  }
+
+  function openSettingsModal() {
+    const s = UI.data.settings;
+    const keyStatusText = s.isCloud
+      ? (s.hasServerApiKey ? 'Server key saved in Apps Script ✓' : (s.hasByokKey ? 'Browser-only key saved ✓' : 'No key set yet'))
+      : (s.hasApiKey ? 'Key saved locally in .env ✓' : 'No key set yet');
+
+    openModal(`
+      <div class="px-4 py-3 border-b border-[var(--border)] flex items-center justify-between shrink-0">
+        <span class="font-bold text-sm">⚙ Studio &amp; Gemini API Settings</span>
+        <button id="mClose" class="btn-ghost text-xs">✕</button>
+      </div>
+      <div class="p-4 overflow-y-auto space-y-3 text-xs">
+        <div class="space-y-1.5">
+          <div class="flex items-center justify-between">
+            <span class="text-[var(--muted)] font-medium">GEMINI_API_KEY</span>
+            <span class="font-mono text-[10px] ${s.hasApiKey ? 'text-emerald-400' : 'text-amber-400'}">${keyStatusText}</span>
+          </div>
+          <input id="setApiKey" type="password" placeholder="${s.hasApiKey ? '•••••••••••• (enter new key to replace)' : 'Paste your Google AI Studio API key'}" class="inp w-full font-mono" />
+          ${s.isCloud ? `
+            <div class="card2 rounded-lg p-2 space-y-1 text-[11px]">
+              <label class="flex items-center gap-2 cursor-pointer">
+                <input type="radio" name="keyStoreMode" value="server" checked class="accent-blue-500" />
+                <span><strong>Save on Server</strong> (Apps Script Script Properties · protected by Push PIN · never in GitHub)</span>
+              </label>
+              <label class="flex items-center gap-2 cursor-pointer">
+                <input type="radio" name="keyStoreMode" value="browser" class="accent-blue-500" />
+                <span><strong>Save in This Browser Only</strong> (<code class="font-mono">localStorage</code> · private BYOK key)</span>
+              </label>
+            </div>
+          ` : `<div class="text-[11px] text-[var(--muted)]">Stored locally in <code class="font-mono">.env</code> (never committed).</div>`}
+        </div>
+        <label class="block space-y-1">
+          <span class="text-[var(--muted)] font-medium">Gemini Model (Interactions API)</span>
+          <select id="setModel" class="inp w-full font-mono">
+            ${s.models.map(m => `<option value="${escAttr(m.id)}" ${m.id === s.model ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}
+          </select>
+        </label>
+        ${s.isCloud ? `
+          <label class="block space-y-1">
+            <span class="text-[var(--muted)] font-medium">Your Name (recorded in Change_Log)</span>
+            <input id="setActor" type="text" value="${escAttr(s.actor || 'Vinayak')}" class="inp w-full" />
+          </label>
+          <label class="block space-y-1">
+            <span class="text-[var(--muted)] font-medium">Apps Script Sync Bridge URL</span>
+            <input id="setGasUrl" type="url" value="${escAttr(s.appsScriptUrl || '')}" class="inp w-full font-mono text-[11px]" />
+          </label>
+        ` : `
+          <label class="block space-y-1">
+            <span class="text-[var(--muted)] font-medium">Google Spreadsheet ID</span>
+            <input id="setSid" type="text" value="${escAttr(s.spreadsheetId)}" class="inp w-full font-mono" />
+          </label>
+        `}
+      </div>
+      <div class="px-4 py-3 border-t border-[var(--border)] flex justify-end gap-2 shrink-0">
+        <button id="mCancel" class="btn text-xs">Cancel</button>
+        <button id="setSave" class="btn-primary text-xs">Save Settings</button>
+      </div>
+    `, 'max-w-lg');
+    document.getElementById('mClose').onclick = document.getElementById('mCancel').onclick = closeModal;
+    document.getElementById('setSave').onclick = async () => {
+      const nextModel = document.getElementById('setModel').value;
+      const patch = { GEMINI_MODEL: nextModel };
+      if (s.isCloud) {
+        patch.ACTOR = document.getElementById('setActor').value.trim();
+        patch.APPS_SCRIPT_URL = document.getElementById('setGasUrl').value.trim();
+        patch.KEY_STORAGE_MODE = document.querySelector('input[name="keyStoreMode"]:checked')?.value || 'server';
+      } else {
+        patch.SPREADSHEET_ID = document.getElementById('setSid').value.trim();
+      }
+      const k = document.getElementById('setApiKey').value.trim();
+      if (k) patch.GEMINI_API_KEY = k;
+      try {
+        if (nextModel !== s.model) UI.aiInteractionId = null;
+        const res = await apiPost('/api/settings', patch);
+        UI.data = res.payload;
+        renderAll();
+        closeModal();
+        showToast(s.isCloud ? 'Cloud settings saved' : 'Settings saved to local .env');
+      } catch (e) { showToast(e.message, 'err'); }
+    };
+  }
+
+  // === GEMINI AI SIDE CHAT ===
+  function renderAiMessages() {
+    const box = document.getElementById('aiMessages');
+    if (!box) return;
+    box.innerHTML = UI.aiMessages.map(m => {
+      if (m.role === 'user') {
+        return `<div class="ml-6 p-2.5 rounded-xl bg-blue-600/20 border border-blue-500/30 leading-relaxed">${esc(m.text)}</div>`;
+      }
+      const toolsHtml = (m.tools && m.tools.length) ? `
+        <div class="flex flex-wrap gap-1 mb-1.5">
+          ${m.tools.map(t => `<span class="px-1.5 py-0.5 rounded text-[10px] font-mono ${t.result?.error ? 'bg-red-500/20 text-red-400' : 'bg-emerald-500/20 text-emerald-400'}">${t.result?.error ? '✗' : '✓'} ${esc(t.name)}</span>`).join('')}
+        </div>
+      ` : '';
+      return `<div class="mr-2 p-2.5 rounded-xl card2 whitespace-pre-wrap leading-relaxed">${toolsHtml}${esc(m.text)}</div>`;
+    }).join('') + (UI.aiBusy ? `<div class="mr-2 p-2.5 rounded-xl card2 text-[var(--muted)] animate-pulse">⚡ Thinking &amp; running tools…</div>` : '');
+    box.scrollTop = box.scrollHeight;
+  }
+
+  async function sendAiMessage(text) {
+    const msg = text.trim();
+    if (!msg || UI.aiBusy) return;
+    UI.aiMessages.push({ role: 'user', text: msg });
+    UI.aiBusy = true;
+    renderAiMessages();
+    try {
+      const res = await apiPost('/api/chat', {
+        message: msg,
+        previousInteractionId: UI.aiInteractionId,
+        context: {
+          activeTab: UI.tab,
+          activeFloor: UI.floorFilter,
+          activeRoute: UI.selectedRouteKey,
+          activePlateBoard: UI.selectedPlateBoard,
+        },
+      });
+      UI.aiInteractionId = res.chat.interactionId || UI.aiInteractionId;
+      UI.aiMessages.push({ role: 'bot', text: res.chat.reply, tools: res.chat.toolActions || [] });
+      UI.data = res.payload;
+      if (res.chat.stateChanged) showToast('⚡ Gemini updated your local staged draft!', 'ok');
+    } catch (err) {
+      UI.aiMessages.push({ role: 'bot', text: `⚠️ ${err.message}` });
+    } finally {
+      UI.aiBusy = false;
+      renderAll();
+      renderAiMessages();
+    }
+  }
+
+  function renderAll() {
+    if (!UI.data) return;
+    renderTopBar();
+    if (UI.tab === 'routes') renderRoutesWorkbench();
+    else if (UI.tab === 'plates') renderPlatesWorkbench();
+    else if (UI.tab === 'phases') renderPhasesWorkbench();
+    else if (UI.tab === 'boq') renderBoqDiffWorkbench();
+  }
+
+  // === GLOBAL EVENT WIRING ===
+  document.getElementById('btnCmdK').addEventListener('click', openCommandPalette);
+  document.getElementById('btnHealthPop').addEventListener('click', e => {
+    e.stopPropagation();
+    document.getElementById('utilMenu').classList.add('hidden');
+    document.getElementById('healthPopover').classList.toggle('hidden');
+  });
+  document.getElementById('btnUtilMenu').addEventListener('click', e => {
+    e.stopPropagation();
+    document.getElementById('healthPopover').classList.add('hidden');
+    document.getElementById('utilMenu').classList.toggle('hidden');
+  });
+  document.addEventListener('click', e => {
+    if (!e.target.closest('#healthPopover') && !e.target.closest('#btnHealthPop')) {
+      document.getElementById('healthPopover')?.classList.add('hidden');
+    }
+    if (!e.target.closest('#utilMenu') && !e.target.closest('#btnUtilMenu')) {
+      document.getElementById('utilMenu')?.classList.add('hidden');
+    }
+    if (!e.target.closest('#routeMergePop') && !e.target.closest('#btnRouteMore')) {
+      document.getElementById('routeMergePop')?.classList.add('hidden');
+    }
+  });
+
+  document.getElementById('btnBoqPill').addEventListener('click', () => { UI.tab = 'boq'; renderAll(); });
+  document.getElementById('btnGoDiff').addEventListener('click', () => { UI.tab = 'boq'; renderAll(); });
+
+  document.getElementById('btnToggleAI').addEventListener('click', () => {
+    UI.aiOpen = !UI.aiOpen;
+    renderTopBar();
+    if (UI.aiOpen) { renderAiMessages(); document.getElementById('aiInput')?.focus(); }
+  });
+  document.getElementById('btnCloseAI').addEventListener('click', () => { UI.aiOpen = false; renderTopBar(); });
+  document.getElementById('btnNewChat').addEventListener('click', () => {
+    UI.aiInteractionId = null;
+    UI.aiMessages = [{ role: 'bot', text: 'Started a fresh Gemini session. What would you like to inspect or update?' }];
+    renderAiMessages();
+  });
+
+  document.getElementById('btnSettings').addEventListener('click', () => { closePopovers(); openSettingsModal(); });
+  document.getElementById('btnBannerSettings').addEventListener('click', openSettingsModal);
+  document.getElementById('btnTheme').addEventListener('click', () => {
+    const html = document.documentElement;
+    html.classList.toggle('dark');
+    localStorage.setItem('kt7_theme', html.classList.contains('dark') ? 'dark' : 'light');
+    renderTopBar();
+    closePopovers();
+  });
+  document.getElementById('btnLockSession')?.addEventListener('click', () => {
+    closePopovers();
+    window.KT7Cloud?.lockSession();
+  });
+
+  // Bug #4 FIXED: Confirm before Pull Live Sheet if staged local changes exist!
+  document.getElementById('btnPullLive').addEventListener('click', async () => {
+    closePopovers();
+    const pending = UI.data?.diff?.totalChanges || 0;
+    if (pending > 0 && !confirm(`You have ${pending} unpushed local edit(s). Pulling from Google Sheet will overwrite and discard them. Continue?`)) {
+      return;
+    }
+    showToast('↻ Pulling live v7.3 tabs from Google Sheet…', 'warn');
+    try {
+      const res = await apiPost('/api/sync/pull', {});
+      UI.data = res.payload;
+      renderAll();
+      showToast('✓ Pulled fresh live data from KT7/2402 Google Sheet');
+    } catch (e) { showToast(e.message, 'err'); }
+  });
+
+  document.getElementById('modalBackdrop').addEventListener('click', e => {
+    if (e.target.id === 'modalBackdrop') closeModal();
+  });
+
+  // Global keyboard shortcuts (⌘K Quick Jump, ⌘J Toggle AI, Esc Close Modal/Popovers)
+  document.addEventListener('keydown', e => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      if (UI.data) openCommandPalette();
+    } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'j') {
+      e.preventDefault();
+      UI.aiOpen = !UI.aiOpen;
+      renderTopBar();
+      if (UI.aiOpen) { renderAiMessages(); document.getElementById('aiInput')?.focus(); }
+    } else if (e.key === 'Escape') {
+      closeModal();
+      closePopovers();
+    }
+  });
+
+  document.getElementById('aiForm').addEventListener('submit', e => {
+    e.preventDefault();
+    const inp = document.getElementById('aiInput');
+    const v = inp.value;
+    inp.value = '';
+    sendAiMessage(v);
+  });
+  document.getElementById('aiInput').addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      document.getElementById('aiForm').requestSubmit();
+    }
+  });
+  document.querySelectorAll('.ai-chip').forEach(b => b.addEventListener('click', () => sendAiMessage(b.dataset.prompt)));
+
+  // === INIT ===
+  if (window.KT7Cloud && window.KT7Cloud.isCloudMode()) {
+    window.KT7Cloud.initState(payload => {
+      UI.data = payload;
+      renderAll();
+      renderAiMessages();
+    });
+  } else {
+    apiGet('/api/state')
+      .then(payload => {
+        UI.data = payload;
+        renderAll();
+        renderAiMessages();
+      })
+      .catch(err => {
+        document.getElementById('workbench').innerHTML = `<div class="card rounded-xl p-6 text-red-400">Failed to load studio state: ${esc(err.message)}</div>`;
+      });
+  }
+})();

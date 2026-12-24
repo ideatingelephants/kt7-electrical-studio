@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KT7/2402 · Electrical Planning Studio</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['-apple-system', 'BlinkMacSystemFont', 'Inter', 'Segoe UI', 'Roboto', 'sans-serif'],
+            mono: ['ui-monospace', 'SFMono-Regular', 'JetBrains Mono', 'Menlo', 'monospace'],
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    :root {
+      --bg: #f5f7fb;
+      --surface: #ffffff;
+      --surface2: #eef2f7;
+      --surface3: #e3e9f2;
+      --border: #dce3ee;
+      --fg: #0f172a;
+      --muted: #64748b;
+      --accent: #2563eb;
+      --accent-soft: rgba(37, 99, 235, 0.10);
+      --accent-fg: #ffffff;
+      --inv: #059669;
+      --mains: #2563eb;
+      --warn: #d97706;
+      --err: #dc2626;
+    }
+    html.dark {
+      --bg: #080d16;
+      --surface: #0f1624;
+      --surface2: #162033;
+      --surface3: #1d2a42;
+      --border: #233047;
+      --fg: #edf2f7;
+      --muted: #8b9bb4;
+      --accent: #3b82f6;
+      --accent-soft: rgba(59, 130, 246, 0.14);
+      --accent-fg: #ffffff;
+      --inv: #10b981;
+      --mains: #60a5fa;
+      --warn: #f59e0b;
+      --err: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body { background: var(--bg); color: var(--fg); font-size: 13px; }
+    .tnum { font-variant-numeric: tabular-nums; }
+    .card { background: var(--surface); border: 1px solid var(--border); }
+    .card2 { background: var(--surface2); border: 1px solid var(--border); }
+    .inp {
+      background: var(--bg); color: var(--fg); border: 1px solid var(--border);
+      border-radius: 7px; padding: 5px 8px; outline: none; transition: border-color .15s, box-shadow .15s;
+    }
+    .inp:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+    .btn {
+      border: 1px solid var(--border); background: var(--surface2); color: var(--fg);
+      border-radius: 7px; padding: 5px 10px; cursor: pointer;
+      transition: background .15s, border-color .15s, opacity .15s;
+    }
+    .btn:hover:not(:disabled) { border-color: var(--accent); background: var(--surface3); }
+    .btn:disabled { opacity: .45; cursor: not-allowed; }
+    .btn-ghost {
+      border: 1px solid transparent; background: transparent; color: var(--muted);
+      border-radius: 7px; padding: 4px 8px; cursor: pointer; transition: color .15s, background .15s;
+    }
+    .btn-ghost:hover { color: var(--fg); background: var(--surface2); }
+    .btn-primary {
+      background: var(--accent); color: var(--accent-fg); border: 1px solid var(--accent);
+      border-radius: 7px; padding: 5px 12px; font-weight: 600; cursor: pointer; transition: opacity .15s;
+    }
+    .btn-primary:hover:not(:disabled) { opacity: .9; }
+    .btn-primary:disabled {
+      background: var(--surface2); color: var(--muted); border-color: var(--border);
+      opacity: .72; cursor: not-allowed;
+    }
+    .btn-danger {
+      background: transparent; color: var(--err); border: 1px solid rgba(239,68,68,.45);
+      border-radius: 7px; padding: 5px 10px; cursor: pointer; transition: background .15s;
+    }
+    .btn-danger:hover:not(:disabled) { background: rgba(239,68,68,.12); }
+    .btn-danger:disabled { opacity: .4; cursor: not-allowed; }
+    .drag-over { outline: 2px dashed var(--accent); outline-offset: 2px; }
+    .popover {
+      background: var(--surface); border: 1px solid var(--border);
+      box-shadow: 0 18px 40px -12px rgba(0, 0, 0, 0.45);
+    }
+
+    /* Authentic Legrand Modular Plate Finish Themes (Tab 2) */
+    .plate-mt { background: linear-gradient(145deg, #3c424c 0%, #272c34 100%); border-color: #555e6d; color: #f1f5f9; }
+    .plate-mt .mod-face { background: linear-gradient(180deg, #434a55 0%, #313740 100%); border-color: #586170; color: #f1f5f9; }
+    .plate-mt .mod-sub { color: #cbd5e1; }
+    .plate-mt .mod-well { background: rgba(15, 23, 42, 0.35); border-color: rgba(148, 163, 184, 0.25); }
+
+    .plate-mb { background: linear-gradient(145deg, #212429 0%, #111317 100%); border-color: #3a3f4a; color: #f8fafc; }
+    .plate-mb .mod-face { background: linear-gradient(180deg, #262a31 0%, #181b20 100%); border-color: #3d434f; color: #f8fafc; }
+    .plate-mb .mod-sub { color: #94a3b8; }
+    .plate-mb .mod-well { background: rgba(0, 0, 0, 0.42); border-color: rgba(148, 163, 184, 0.2); }
+
+    .plate-white { background: linear-gradient(145deg, #ffffff 0%, #eef2f7 100%); border-color: #cbd5e1; color: #0f172a; }
+    .plate-white .mod-face { background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%); border-color: #cbd5e1; color: #0f172a; }
+    .plate-white .mod-sub { color: #475569; }
+    .plate-white .mod-well { background: #f1f5f9; border-color: #cbd5e1; }
+
+    .plate-mag { background: linear-gradient(145deg, #525866 0%, #3a404c 100%); border-color: #6b7280; color: #f8fafc; }
+    .plate-mag .mod-face { background: linear-gradient(180deg, #5a6170 0%, #444a57 100%); border-color: #707887; color: #f8fafc; }
+    .plate-mag .mod-sub { color: #dbe3ef; }
+    .plate-mag .mod-well { background: rgba(15, 23, 42, 0.30); border-color: rgba(203, 213, 225, 0.25); }
+
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+  </style>
+</head>
+<body class="h-screen flex flex-col overflow-hidden antialiased">
+  <!-- Single Slim Command Bar -->
+  <header class="shrink-0 card border-x-0 border-t-0 px-3 h-12 flex items-center justify-between gap-2 z-30">
+    <!-- Left: Brand -->
+    <div class="flex items-center gap-2 shrink-0">
+      <span class="w-7 h-7 rounded-lg bg-blue-600 text-white font-mono font-bold flex items-center justify-center text-[11px] tracking-tight">KT7</span>
+      <div class="hidden sm:flex items-center gap-1.5">
+        <span class="font-bold text-sm tracking-tight">KT7/2402</span>
+        <span id="schemaPill" class="px-1.5 py-0.5 rounded text-[10px] font-mono card2 text-[var(--muted)]">v7.3</span>
+      </div>
+    </div>
+
+    <!-- Center: 4 Segmented Workbenches -->
+    <nav id="mainTabs" class="flex items-center gap-0.5 p-0.5 rounded-lg card2 overflow-x-auto"></nav>
+
+    <!-- Right: Compact Status + Actions -->
+    <div class="flex items-center gap-1.5 shrink-0">
+      <button id="btnCmdK" class="btn-ghost hidden md:flex items-center gap-1.5 text-xs border border-[var(--border)] bg-[var(--bg)] px-2 py-1" title="Quick Jump to any Board, Circuit, Route, or Point (⌘K)">
+        <span>Jump…</span>
+        <kbd class="font-mono text-[10px] px-1 rounded card2">⌘K</kbd>
+      </button>
+
+      <!-- Clickable Health & Load Popover Trigger -->
+      <div class="relative">
+        <button id="btnHealthPop" class="btn text-xs font-mono tnum flex items-center gap-1.5 px-2 py-1" title="Apartment Health, Peak Load & Inverter Sizing">
+          <span id="healthBadgeText">…</span>
+        </button>
+        <div id="healthPopover" class="hidden popover absolute right-0 mt-1.5 w-[348px] rounded-xl p-3 space-y-2.5 z-50 text-xs"></div>
+      </div>
+
+      <!-- Live BoQ ₹ Delta Pill -->
+      <button id="btnBoqPill" class="hidden lg:flex btn text-xs font-mono tnum items-center gap-1 px-2 py-1" title="View Live BoQ ₹ Breakdown & Staged Diff">
+        <span id="boqPillText">₹—</span>
+      </button>
+
+      <!-- Primary Push CTA -->
+      <button id="btnGoDiff" class="btn text-xs font-semibold flex items-center gap-1.5 px-2.5 py-1" title="Review staged diff and push to Google Sheet">
+        <span>Push</span>
+        <span id="diffCountPill" class="px-1.5 py-0.2 rounded-full text-[11px] font-mono">0</span>
+      </button>
+
+      <!-- On-Demand Gemini Co-Pilot Toggle -->
+      <button id="btnToggleAI" class="btn text-xs font-medium flex items-center gap-1 px-2.5 py-1" title="Toggle Gemini Co-Pilot (⌘J)">
+        <span>⚡</span><span class="hidden sm:inline">AI</span>
+      </button>
+
+      <!-- Overflow Utilities Menu -->
+      <div class="relative">
+        <button id="btnUtilMenu" class="btn text-xs px-2 py-1" title="Pull Sheet, Settings & Theme">⋯</button>
+        <div id="utilMenu" class="hidden popover absolute right-0 mt-1.5 w-52 rounded-xl p-1.5 z-50 text-xs space-y-0.5">
+          <button id="btnPullLive" class="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-[var(--surface2)] flex items-center justify-between cursor-pointer">
+            <span>↻ Pull Live Sheet</span><span class="text-[10px] text-[var(--muted)]">v7.3</span>
+          </button>
+          <button id="btnSettings" class="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-[var(--surface2)] flex items-center justify-between cursor-pointer">
+            <span>⚙ Settings &amp; API Key</span>
+          </button>
+          <button id="btnTheme" class="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-[var(--surface2)] flex items-center justify-between cursor-pointer">
+            <span id="themeMenuLabel">☀️ Switch to Light Mode</span>
+          </button>
+          <button id="btnLockSession" class="hidden w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-[var(--surface2)] text-amber-400 flex items-center justify-between cursor-pointer">
+            <span>🔒 Lock / Switch PIN</span>
+          </button>
+          <div class="border-t border-[var(--border)] my-1"></div>
+          <div id="syncSubtitle" class="px-2.5 py-1 text-[10px] font-mono text-[var(--muted)]">Syncing…</div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Workspace + On-Demand Gemini Slide-Over Drawer -->
+  <div class="flex-1 flex min-h-0 overflow-hidden relative">
+    <!-- Full-Width Active Workbench -->
+    <main id="workbench" class="flex-1 min-w-0 overflow-y-auto p-3"></main>
+
+    <!-- Collapsible Gemini AI Co-Pilot Rail (Collapsed by default for clean full-width editing) -->
+    <aside id="aiDrawer" class="hidden w-80 sm:w-96 max-w-full shrink-0 card border-y-0 border-r-0 flex flex-col min-h-0 z-20 shadow-xl">
+      <div class="px-3 py-2.5 border-b border-[var(--border)] flex items-center justify-between gap-2">
+        <div class="min-w-0">
+          <div class="font-semibold flex items-center gap-1.5 text-xs">
+            <span>⚡ Gemini Co-Pilot</span>
+            <span id="aiModelPill" class="px-1.5 py-0.5 rounded text-[10px] font-mono card2 text-[var(--muted)]"></span>
+          </div>
+          <div class="text-[11px] text-[var(--muted)]">Full live <code class="font-mono">AI_Skills</code> · 17 tools · local draft</div>
+        </div>
+        <div class="flex items-center gap-1">
+          <button id="btnNewChat" class="btn-ghost text-[11px] px-2 py-0.5" title="Start fresh conversation">New</button>
+          <button id="btnCloseAI" class="btn-ghost text-[11px] px-2 py-0.5" title="Close drawer (⌘J)">✕</button>
+        </div>
+      </div>
+
+      <!-- API Key Banner -->
+      <div id="aiKeyBanner" class="hidden m-2.5 p-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-xs space-y-1.5">
+        <div class="font-semibold text-amber-400">Gemini API Key Required</div>
+        <p class="text-[var(--muted)] leading-relaxed">Add your <code class="font-mono">GEMINI_API_KEY</code> in Settings (stored locally in <code class="font-mono">.env</code>) to run live edits with <code class="font-mono">gemini-4-hydrogen</code>.</p>
+        <button id="btnBannerSettings" class="btn-primary text-xs py-1">Open Settings</button>
+      </div>
+
+      <!-- Quick Prompt Chips -->
+      <div class="px-2.5 py-1.5 border-b border-[var(--border)] flex flex-wrap gap-1">
+        <button data-prompt="Audit the current route for wire sizing, RCBO coverage, and realistic load savings." class="ai-chip px-2 py-0.5 rounded-full card2 text-[11px] hover:border-blue-500 cursor-pointer">Audit route</button>
+        <button data-prompt="Suggest realistic peak load overrides for convenience socket circuits on Floor 24." class="ai-chip px-2 py-0.5 rounded-full card2 text-[11px] hover:border-blue-500 cursor-pointer">Realistic W</button>
+        <button data-prompt="Auto-balance R, Y, and B phases keeping same-board circuits on the same phase." class="ai-chip px-2 py-0.5 rounded-full card2 text-[11px] hover:border-blue-500 cursor-pointer">Balance R/Y/B</button>
+      </div>
+
+      <!-- Messages -->
+      <div id="aiMessages" class="flex-1 overflow-y-auto p-3 space-y-2.5 text-xs"></div>
+
+      <!-- Chat Input -->
+      <form id="aiForm" class="p-2.5 border-t border-[var(--border)] flex gap-1.5">
+        <textarea id="aiInput" rows="2" placeholder="Ask or edit (e.g. Isolate KIT_App_1 on Inverter, or set KIT_Wet to Myrius)…"
+          class="inp flex-1 resize-none text-xs leading-snug py-1.5"></textarea>
+        <button id="aiSendBtn" type="submit" class="btn-primary self-end px-3 py-2 text-xs">Send</button>
+      </form>
+    </aside>
+  </div>
+
+  <!-- Floating Bottom-Center Toast -->
+  <div id="toastBar" class="hidden fixed bottom-4 left-1/2 -translate-x-1/2 z-50 px-3.5 py-2 rounded-lg text-xs font-medium shadow-xl pointer-events-none"></div>
+
+  <!-- Global Modal Overlay (Esc or Backdrop to dismiss) -->
+  <div id="modalBackdrop" class="hidden fixed inset-0 bg-black/60 backdrop-blur-[2px] z-50 flex items-center justify-center p-3">
+    <div id="modalContent" class="card rounded-xl shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden"></div>
+  </div>
+
+  <script src="./config.js"></script>
+  <script src="./engine.js"></script>
+  <script src="./cloud_adapter.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
