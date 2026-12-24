@@ -14,9 +14,9 @@
     MODEL: 'kt7_cloud_model',
     BYOK: 'kt7_cloud_byok_key',
     ACTOR: 'kt7_cloud_actor',
-    BASE: 'kt7_cloud_v73_baseline',
-    DRAFT: 'kt7_cloud_v73_draft',
-    REV: 'kt7_cloud_v73_revision',
+    BASE: 'kt7_cloud_v74_baseline',
+    DRAFT: 'kt7_cloud_v74_draft',
+    REV: 'kt7_cloud_v74_revision',
   };
   const SS = {
     PIN: 'kt7_cloud_session_pin',
@@ -152,6 +152,8 @@
       const oldDiff = E.computeSheetDiff(memBaseline, memDraft);
       if (oldDiff.totalChanges > 0 && res.revision === memRevision) {
         nextDraft = memDraft;
+        nextDraft.legrandCatalog = parsed.legrandCatalog;
+        nextDraft.schemaVersion = parsed.schemaVersion;
       }
     }
     persistBaselineAndDraft(parsed, nextDraft, res.revision || '');

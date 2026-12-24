@@ -1,5 +1,5 @@
 /*
- * KT7/2402 Electrical Planning Studio (v7.3) — Browser/Node Relational Engine,
+ * KT7/2402 Electrical Planning Studio (v7.4) — Browser/Node Relational Engine,
  * Sheet Parser, Data-Only Diff, Mutators & Gemini Tool Executor.
  * Exact 1:1 mirror of backend/engine.py + backend/sheet_sync.py + backend/gemini_agent.py.
  */
@@ -66,6 +66,7 @@
         ['G', 'circuitId'], ['J', 'remoteBox'], ['K', 'equipment'], ['L', 'qty'],
         ['M', 'distMm'], ['N', 'spotLabel'], ['O', 'status'], ['P', 'wireCountOverride'],
         ['Q', 'sharedNEFrom'], ['R', 'wireSizeOverride'], ['S', 'wattsOverride'], ['T', 'notes'],
+        ['AL', 'switchSkuOverride'], ['AM', 'socketSkuOverride'],
       ],
       'nextPlanRow', 307,
     ],
@@ -75,7 +76,7 @@
         ['B', 'name'], ['C', 'hostBoard'], ['D', 'slot'], ['E', 'controlsPoint'],
         ['F', 'action'], ['G', 'replacesMain'], ['H', 'ownCircuit'], ['I', 'sharedDeviceId'],
         ['J', 'linkDistMm'], ['K', 'linkMode'], ['L', 'linkSize'], ['M', 'status'],
-        ['N', 'notes'],
+        ['N', 'notes'], ['Y', 'deviceSkuOverride'],
       ],
       'nextControlRow', 12,
     ],
@@ -138,7 +139,24 @@
     return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())} IST`;
   }
 
-  // === PARSER (v7.3 Raw Tabs -> Normalized State) ===
+  function normalizePickerGroup(itemKey, desc = '') {
+    const k = String(itemKey || '').trim().toLowerCase();
+    const d = String(desc || '').trim().toLowerCase();
+    if (k.includes('usb') || d.includes('usb')) return 'USB Charger';
+    if (k.includes('dimmer')) return 'Dimmer';
+    if (k.includes('fan')) return 'Fan Regulator';
+    if (k.includes('smart') || k.includes('iot') || d.includes('connected') || d.includes('wireless')) return 'Smart / IoT';
+    if (k.includes('curtain') || k.includes('blind') || (d.includes('shutter') && d.includes('electric'))) return 'Curtain / Blind';
+    if (k.includes('bell') || k.includes('push')) return 'Bell / Push';
+    if (k.includes('data') || k.includes('tv') || d.includes('rj45') || d.includes('hdmi')) return 'Data / TV';
+    if (k.includes('blanking')) return 'Blanking Plate';
+    if (k.includes('motion') || k.includes('sensor') || k.includes('specialty')) return 'Specialty / Sensor';
+    if (k.includes('socket')) return 'Socket';
+    if (k.includes('switch')) return 'Switch';
+    return 'Specialty / Sensor';
+  }
+
+  // === PARSER (v7.4 Raw Tabs -> Normalized State) ===
   function parseLegrandCatalog(rows) {
     const discounts = [];
     const seriesOptions = [];
@@ -152,6 +170,9 @@
       dimmerWidthM: 1,
     };
     const skus = {};
+    const byCatNo = {};
+    const catalogItems = [];
+    const seenSeriesCat = new Set();
 
     if (rows && rows.length >= 11) {
       for (let i = 4; i < Math.min(10, rows.length); i++) {
@@ -175,26 +196,40 @@
     for (let i = 13; i < (rows || []).length; i++) {
       const r = rows[i];
       const lkey = _g(r, 0);
-      if (!lkey) continue;
-      const status = _g(r, 12) || 'Active';
+      const catNo = _g(r, 6);
+      const itemKey = _g(r, 1);
+      const category = _g(r, 2);
+      if (!lkey && !catNo) continue;
+      const status = _g(r, 12) || (lkey ? 'Active' : 'Alt Option');
       if (status === 'Removed') continue;
-      skus[lkey] = {
+      const series = _g(r, 4);
+      const desc = _g(r, 7);
+      const entry = {
         lookupKey: lkey,
-        itemKey: _g(r, 1),
-        category: _g(r, 2),
+        itemKey,
+        category,
+        pickerGroup: category === 'Device' ? normalizePickerGroup(itemKey, desc) : category,
         discountFamily: _g(r, 3),
-        series: _g(r, 4),
+        series,
         variantTag: _g(r, 5),
-        catNo: _g(r, 6),
-        desc: _g(r, 7),
+        catNo,
+        desc,
         mods: _optInt(_g(r, 8)) || 0,
         mrp: _num(_g(r, 9)),
         discPct: _num(_g(r, 10)),
         netPrice: _num(_g(r, 11)),
+        isDefault: Boolean(lkey),
       };
+      if (lkey) skus[lkey] = entry;
+      if (catNo && !byCatNo[catNo]) byCatNo[catNo] = entry;
+      const sk = `${series}||${catNo}`;
+      if (category === 'Device' && catNo && !seenSeriesCat.has(sk)) {
+        seenSeriesCat.add(sk);
+        catalogItems.push(entry);
+      }
     }
 
-    return { discounts, defaults, seriesOptions, skus };
+    return { discounts, defaults, seriesOptions, skus, byCatNo, catalogItems };
   }
 
   function parseRawTabs(raw, spreadsheetId = '') {
@@ -344,6 +379,8 @@
         wireCountOverride: _g(r, 15), sharedNEFrom: _g(r, 16),
         wireSizeOverride: _optNum(_g(r, 17)), wattsOverride: _optInt(_g(r, 18)),
         notes: _g(r, 19),
+        switchSkuOverride: _g(r, 37),
+        socketSkuOverride: _g(r, 38),
       });
     }
 
@@ -358,6 +395,7 @@
         ownCircuit: _g(r, 7), sharedDeviceId: _g(r, 8), linkDistMm: _optInt(_g(r, 9)),
         linkMode: _g(r, 10), linkSize: _optNum(_g(r, 11)), status: _g(r, 12) || 'Active',
         notes: _g(r, 13),
+        deviceSkuOverride: _g(r, 24),
       });
     }
 
@@ -381,7 +419,7 @@
     const maxRow = arr => arr.reduce((m, x) => Math.max(m, x.row || 1), 1) + 1;
     return {
       spreadsheetId,
-      schemaVersion: Object.keys(legrandCatalog.skus).length ? 'v7.3' : 'v7.2',
+      schemaVersion: Object.keys(legrandCatalog.byCatNo || {}).length ? 'v7.4' : (Object.keys(legrandCatalog.skus).length ? 'v7.3' : 'v7.2'),
       syncedAt: nowIstString(),
       diversityFactor: 0.50,
       sanctionedLimitKw: 22.0,
@@ -428,6 +466,17 @@
     return ov || resolveDefaultSeries(pl, legrandCatalog);
   }
 
+  function lookupSkuByCat(legrandCatalog, catNo) {
+    const cn = String(catNo || '').trim();
+    if (!cn || !legrandCatalog) return null;
+    const byCat = legrandCatalog.byCatNo || {};
+    if (byCat[cn]) return byCat[cn];
+    for (const entry of Object.values(legrandCatalog.skus || {})) {
+      if (String(entry.catNo || '').trim() === cn) return entry;
+    }
+    return null;
+  }
+
   function lookupSku(legrandCatalog, series, itemKey, fallbackPrice = 0) {
     if (!itemKey) return [0, '', '', 0];
     const skus = (legrandCatalog && legrandCatalog.skus) || {};
@@ -444,6 +493,7 @@
 
   function resolvePointCalc(pt, state, placesByName) {
     const lists = state.lists;
+    const legrandCatalog = state.legrandCatalog || {};
     const preset = lists.presets[pt.preset || ''] || {};
     const eq = state.equipment[pt.equipment || ''] || null;
     const qty = pt.qty || 1;
@@ -456,11 +506,19 @@
     const rem = String(pt.remoteBox || '').trim();
     const isRemBox = Boolean(rem && placesByName[rem] && placesByName[rem].kind === 'Remote Socket Box');
     const boardIsRem = Boolean(placesByName[pt.board] && placesByName[pt.board].kind === 'Remote Socket Box');
-    const sockM = preset.sockM || 0;
-    const swM = preset.swM || 0;
+    const baseSockM = preset.sockM || 0;
+    const baseSwM = preset.swM || 0;
 
-    const resolvedSockBox = isRemBox ? rem : (sockM > 0 ? pt.board : '');
-    const resolvedSwBoard = swM > 0 ? pt.board : '';
+    const resolvedSockBox = isRemBox ? rem : (baseSockM > 0 ? pt.board : '');
+    const resolvedSwBoard = baseSwM > 0 ? pt.board : '';
+
+    const swOv = String(pt.switchSkuOverride || '').trim();
+    const skOv = String(pt.socketSkuOverride || '').trim();
+    const swSku = swOv ? lookupSkuByCat(legrandCatalog, swOv) : null;
+    const skSku = skOv ? lookupSkuByCat(legrandCatalog, skOv) : null;
+
+    const sockM = (resolvedSockBox && skSku && (skSku.mods || 0) > 0) ? Math.trunc(skSku.mods) : baseSockM;
+    const swM = (resolvedSwBoard && swSku && (swSku.mods || 0) > 0) ? Math.trunc(swSku.mods) : baseSwM;
 
     const wireModeName = pt.wireCountOverride || preset.defaultWireMode || 'Local (No external wire)';
     const wm = lists.wireModes[wireModeName] || {};
@@ -479,13 +537,19 @@
       totalWatts: totalW,
       sockM,
       swM,
+      baseSockM,
+      baseSwM,
+      switchSkuOverride: swOv,
+      socketSkuOverride: skOv,
+      switchSkuInvalid: Boolean(swOv && !swSku),
+      socketSkuInvalid: Boolean(skOv && !skSku),
       socketDevice: preset.socketDevice || '',
       switchDevice: preset.switchDevice || '',
       resolvedSockBox,
       resolvedSwBoard,
       isRemoteBox: isRemBox,
       boardIsRemoteBox: boardIsRem,
-      isOnBoardSocket: sockM > 0 && !isRemBox && !boardIsRem && (pt.distMm || 0) === 0,
+      isOnBoardSocket: baseSockM > 0 && !isRemBox && !boardIsRem && (pt.distMm || 0) === 0,
       wireMode: wireModeName,
       wireSize: Number(wireSize || 0),
       liveM,
@@ -545,9 +609,16 @@
       const linkSz = Number(ctrl.linkSize || 1.0);
       const distM = (ctrl.linkDistMm || 0) / 1000.0;
       const totalM = (wm.countMode === 'Firm' && ctrl.status !== 'Planned') ? distM * (wm.totalCores || 0) : 0;
+      const devOv = String(ctrl.deviceSkuOverride || '').trim();
+      const devSku = devOv ? lookupSkuByCat(legrandCatalog, devOv) : null;
+      const baseWM = act.widthM ?? 1;
+      const wM = (devSku && (devSku.mods || 0) > 0) ? Math.trunc(devSku.mods) : baseWM;
       ctrlCalc[ctrl.name] = {
         effectiveCircuit: effCkt,
-        widthM: act.widthM ?? 1,
+        widthM: wM,
+        baseWidthM: baseWM,
+        deviceSkuOverride: devOv,
+        deviceSkuInvalid: Boolean(devOv && !devSku),
         linkMode,
         linkSize: linkSz,
         totalWireM: totalM,
@@ -676,13 +747,65 @@
       }
     }
 
-    // 5. Places + v7.3 Mixed-Series Legrand Pricing
-    const placesDerived = {}, platesCount = {}, seriesSummary = {};
-    let platesOnlyCost = 0, giBoxesCost = 0, mechanismsCost = 0, mechanismsCount = 0;
+    // 5. Places + v7.4 Mixed-Series & Custom SKU Pricing
+    const placesDerived = {}, platesCount = {}, seriesSummary = {}, customSkuMap = {};
+    const skuAlerts = [];
+    let platesOnlyCost = 0, giBoxesCost = 0, mechanismsCost = 0, mechanismsCount = 0, customSkuCount = 0;
 
     const bumpSeries = (sname) => {
       const k = sname || 'Other / 3rd Party';
       return (seriesSummary[k] ||= { series: k, boards: 0, mechanisms: 0, mechanismsCost: 0, platesCost: 0, giCost: 0 });
+    };
+
+    const resolveModuleSku = (activeSeries, autoDev, ovCat, fbPrice) => {
+      const [autoPrice, autoCat, autoDesc, autoMrp] = lookupSku(legrandCatalog, activeSeries, autoDev, fbPrice);
+      const ovClean = String(ovCat || '').trim();
+      if (ovClean) {
+        const hit = lookupSkuByCat(legrandCatalog, ovClean);
+        if (hit) {
+          return {
+            price: Number(hit.netPrice || 0),
+            mrp: Number(hit.mrp || 0),
+            catNo: hit.catNo || ovClean,
+            desc: hit.desc || '',
+            series: hit.series || activeSeries,
+            itemKey: hit.itemKey || autoDev,
+            mods: Math.trunc(hit.mods || 0),
+            isCustom: true,
+            crossSeries: Boolean(activeSeries && hit.series && hit.series !== activeSeries),
+            autoCatNo: autoCat,
+            autoPrice: Math.round(autoPrice),
+            autoDesc,
+          };
+        }
+      }
+      return {
+        price: autoPrice,
+        mrp: autoMrp,
+        catNo: autoCat,
+        desc: autoDesc,
+        series: autoCat ? activeSeries : 'Other / 3rd Party',
+        itemKey: autoDev,
+        mods: 0,
+        isCustom: false,
+        crossSeries: false,
+        autoCatNo: autoCat,
+        autoPrice: Math.round(autoPrice),
+        autoDesc,
+      };
+    };
+
+    const recordCustomSku = (skuInfo) => {
+      if (!skuInfo.isCustom) return;
+      customSkuCount += 1;
+      const cn = skuInfo.catNo;
+      const rec = (customSkuMap[cn] ||= {
+        catNo: cn, series: skuInfo.series, itemKey: skuInfo.itemKey, desc: skuInfo.desc,
+        mods: skuInfo.mods, unitMrp: Math.round(skuInfo.mrp), unitNet: Math.round(skuInfo.price),
+        qty: 0, totalNet: 0,
+      });
+      rec.qty += 1;
+      rec.totalNet += skuInfo.price;
     };
 
     for (const pl of state.places) {
@@ -716,44 +839,58 @@
         if (pc.swM > 0 && !replacedMainPts.has(pt.pointName)) {
           const swDev = pc.switchDevice || '6A Switch';
           const fbP = deviceRates[swDev]?.unitPrice || 0;
-          const [uPrice, catNo] = lookupSku(legrandCatalog, activeSeries, swDev, fbP);
+          const sku = resolveModuleSku(activeSeries, swDev, pt.switchSkuOverride || '', fbP);
+          if (pc.switchSkuInvalid && ptActive) {
+            skuAlerts.push({ level: 'error', tab: 'Plan', target: pt.pointName, msg: `🔴 Switch SKU '${pt.switchSkuOverride}' not in Legrand_Catalog` });
+          }
           if (ptActive && swDev) {
-            boardDevicesCost += uPrice;
-            mechanismsCost += uPrice;
+            boardDevicesCost += sku.price;
+            mechanismsCost += sku.price;
             mechanismsCount += 1;
-            const ss = bumpSeries(catNo ? activeSeries : 'Other / 3rd Party');
+            const ss = bumpSeries(sku.series);
             ss.mechanisms += 1;
-            ss.mechanismsCost += uPrice;
+            ss.mechanismsCost += sku.price;
+            recordCustomSku(sku);
           }
           modules.push({
             kind: 'point_switch', groupKey: pt.pointName, pointName: pt.pointName,
             row: pt.row || 99999, slot: pt.slot ?? 999, rawSlot: pt.slot,
-            widthM: pc.swM, label: pt.equipment || pt.spotLabel || pt.preset || pt.suffix,
-            device: swDev, catNo, unitPrice: Math.round(uPrice), circuitId: pt.circuitId,
-            way: circuitsById[pt.circuitId]?.way || '', supply: cd.supplyBucket || 'Mains',
-            watts: pc.totalWatts, isRemote: pc.isRemoteBox, remoteBox: pt.remoteBox || '',
+            widthM: pc.swM, baseWidthM: pc.baseSwM,
+            label: pt.equipment || pt.spotLabel || pt.preset || pt.suffix,
+            device: swDev, catNo: sku.catNo, skuDesc: sku.desc, skuSeries: sku.series,
+            isCustomSku: sku.isCustom, crossSeriesSku: sku.crossSeries, skuOverride: pt.switchSkuOverride || '',
+            autoCatNo: sku.autoCatNo, autoPrice: sku.autoPrice, unitPrice: Math.round(sku.price),
+            circuitId: pt.circuitId, way: circuitsById[pt.circuitId]?.way || '',
+            supply: cd.supplyBucket || 'Mains', watts: pc.totalWatts, isRemote: pc.isRemoteBox, remoteBox: pt.remoteBox || '',
           });
         }
 
         if (pc.sockM > 0 && pc.resolvedSockBox === name) {
           const skDev = pc.socketDevice || '6A Socket';
           const fbP = deviceRates[skDev]?.unitPrice || 0;
-          const [uPrice, catNo] = lookupSku(legrandCatalog, activeSeries, skDev, fbP);
+          const sku = resolveModuleSku(activeSeries, skDev, pt.socketSkuOverride || '', fbP);
+          if (pc.socketSkuInvalid && ptActive) {
+            skuAlerts.push({ level: 'error', tab: 'Plan', target: pt.pointName, msg: `🔴 Socket SKU '${pt.socketSkuOverride}' not in Legrand_Catalog` });
+          }
           if (ptActive && skDev) {
-            boardDevicesCost += uPrice;
-            mechanismsCost += uPrice;
+            boardDevicesCost += sku.price;
+            mechanismsCost += sku.price;
             mechanismsCount += 1;
-            const ss = bumpSeries(catNo ? activeSeries : 'Other / 3rd Party');
+            const ss = bumpSeries(sku.series);
             ss.mechanisms += 1;
-            ss.mechanismsCost += uPrice;
+            ss.mechanismsCost += sku.price;
+            recordCustomSku(sku);
           }
           modules.push({
             kind: 'point_socket', groupKey: pt.pointName, pointName: pt.pointName,
             row: pt.row || 99999, slot: (pt.slot ?? 999) + 0.1, rawSlot: pt.slot,
-            widthM: pc.sockM, label: pt.equipment || pt.spotLabel || pt.preset || pt.suffix,
-            device: skDev, catNo, unitPrice: Math.round(uPrice), circuitId: pt.circuitId,
-            way: circuitsById[pt.circuitId]?.way || '', supply: cd.supplyBucket || 'Mains',
-            watts: pc.totalWatts, isRemote: false, remoteBox: '',
+            widthM: pc.sockM, baseWidthM: pc.baseSockM,
+            label: pt.equipment || pt.spotLabel || pt.preset || pt.suffix,
+            device: skDev, catNo: sku.catNo, skuDesc: sku.desc, skuSeries: sku.series,
+            isCustomSku: sku.isCustom, crossSeriesSku: sku.crossSeries, skuOverride: pt.socketSkuOverride || '',
+            autoCatNo: sku.autoCatNo, autoPrice: sku.autoPrice, unitPrice: Math.round(sku.price),
+            circuitId: pt.circuitId, way: circuitsById[pt.circuitId]?.way || '',
+            supply: cd.supplyBucket || 'Mains', watts: pc.totalWatts, isRemote: false, remoteBox: '',
           });
         }
       }
@@ -765,22 +902,29 @@
         const cd = circuitsDerived[pt.circuitId] || {};
         const skDev = pc.socketDevice || '6A Socket';
         const fbP = deviceRates[skDev]?.unitPrice || 0;
-        const [uPrice, catNo] = lookupSku(legrandCatalog, activeSeries, skDev, fbP);
+        const sku = resolveModuleSku(activeSeries, skDev, pt.socketSkuOverride || '', fbP);
+        if (pc.socketSkuInvalid && pt.status === 'Active' && isActivePlace) {
+          skuAlerts.push({ level: 'error', tab: 'Plan', target: pt.pointName, msg: `🔴 Socket SKU '${pt.socketSkuOverride}' not in Legrand_Catalog` });
+        }
         if (pt.status === 'Active' && isActivePlace && skDev) {
-          boardDevicesCost += uPrice;
-          mechanismsCost += uPrice;
+          boardDevicesCost += sku.price;
+          mechanismsCost += sku.price;
           mechanismsCount += 1;
-          const ss = bumpSeries(catNo ? activeSeries : 'Other / 3rd Party');
+          const ss = bumpSeries(sku.series);
           ss.mechanisms += 1;
-          ss.mechanismsCost += uPrice;
+          ss.mechanismsCost += sku.price;
+          recordCustomSku(sku);
         }
         modules.push({
           kind: 'remote_socket', groupKey: pt.pointName, pointName: pt.pointName,
           row: pt.row || 99999, slot: pt.slot ?? 999, rawSlot: pt.slot,
-          widthM: pc.sockM, label: pt.equipment || pt.spotLabel || pt.preset || pt.suffix,
-          device: skDev, catNo, unitPrice: Math.round(uPrice), circuitId: pt.circuitId,
-          way: circuitsById[pt.circuitId]?.way || '', supply: cd.supplyBucket || 'Mains',
-          watts: pc.totalWatts, switchedFrom: pt.board, distMm: pt.distMm || 0,
+          widthM: pc.sockM, baseWidthM: pc.baseSockM,
+          label: pt.equipment || pt.spotLabel || pt.preset || pt.suffix,
+          device: skDev, catNo: sku.catNo, skuDesc: sku.desc, skuSeries: sku.series,
+          isCustomSku: sku.isCustom, crossSeriesSku: sku.crossSeries, skuOverride: pt.socketSkuOverride || '',
+          autoCatNo: sku.autoCatNo, autoPrice: sku.autoPrice, unitPrice: Math.round(sku.price),
+          circuitId: pt.circuitId, way: circuitsById[pt.circuitId]?.way || '',
+          supply: cd.supplyBucket || 'Mains', watts: pc.totalWatts, switchedFrom: pt.board, distMm: pt.distMm || 0,
         });
       }
 
@@ -791,22 +935,29 @@
         if (cc.widthM > 0) {
           const actDev = ct.action || '';
           const fbP = deviceRates[actDev]?.unitPrice || 0;
-          const [uPrice, catNo] = lookupSku(legrandCatalog, activeSeries, actDev, fbP);
+          const sku = resolveModuleSku(activeSeries, actDev, ct.deviceSkuOverride || '', fbP);
+          if (cc.deviceSkuInvalid && ct.status === 'Active' && isActivePlace) {
+            skuAlerts.push({ level: 'error', tab: 'Controls', target: ct.name, msg: `🔴 Device SKU '${ct.deviceSkuOverride}' not in Legrand_Catalog` });
+          }
           if (ct.status === 'Active' && isActivePlace && actDev) {
-            boardDevicesCost += uPrice;
-            mechanismsCost += uPrice;
+            boardDevicesCost += sku.price;
+            mechanismsCost += sku.price;
             mechanismsCount += 1;
-            const ss = bumpSeries(catNo ? activeSeries : 'Other / 3rd Party');
+            const ss = bumpSeries(sku.series);
             ss.mechanisms += 1;
-            ss.mechanismsCost += uPrice;
+            ss.mechanismsCost += sku.price;
+            recordCustomSku(sku);
           }
           modules.push({
             kind: 'control', groupKey: `ctrl:${ct.name}`, controlName: ct.name,
             row: ct.row || 99999, slot: ct.slot ?? 999, rawSlot: ct.slot,
-            widthM: cc.widthM, label: `${ct.controlsPoint} (${ct.action})`,
-            device: actDev, catNo, unitPrice: Math.round(uPrice), circuitId: cc.effectiveCircuit,
-            way: circuitsById[cc.effectiveCircuit]?.way || '', supply: cd.supplyBucket || 'Mains',
-            watts: 0,
+            widthM: cc.widthM, baseWidthM: cc.baseWidthM,
+            label: `${ct.controlsPoint} (${ct.action})`,
+            device: actDev, catNo: sku.catNo, skuDesc: sku.desc, skuSeries: sku.series,
+            isCustomSku: sku.isCustom, crossSeriesSku: sku.crossSeries, skuOverride: ct.deviceSkuOverride || '',
+            autoCatNo: sku.autoCatNo, autoPrice: sku.autoPrice, unitPrice: Math.round(sku.price),
+            circuitId: cc.effectiveCircuit, way: circuitsById[cc.effectiveCircuit]?.way || '',
+            supply: cd.supplyBucket || 'Mains', watts: 0,
           });
         }
       }
@@ -1009,6 +1160,9 @@
       }));
 
     const platesCombined = Math.round(platesOnlyCost + giBoxesCost);
+    const customSkuBreakdown = Object.values(customSkuMap)
+      .sort((a, b) => b.totalNet - a.totalNet)
+      .map(v => ({ ...v, totalNet: Math.round(v.totalNet) }));
     const boq = {
       wire: wireBoq,
       wireCost: Math.round(wireCostTotal),
@@ -1016,6 +1170,8 @@
       switchgearCost: Math.round(switchgearCost),
       mechanismsCount,
       mechanismsCost: Math.round(mechanismsCost),
+      customSkuCount,
+      customSkuBreakdown,
       platesCount,
       platesOnlyCost: Math.round(platesOnlyCost),
       giBoxesCost: Math.round(giBoxesCost),
@@ -1029,7 +1185,7 @@
       grandTotalCost: Math.round(wireCostTotal + switchgearCost + mechanismsCost + platesCombined + totalConduitCost),
     };
 
-    const allAlerts = [];
+    const allAlerts = [...skuAlerts];
     for (const [cid, cd] of Object.entries(circuitsDerived)) {
       for (const a of cd.alerts) allAlerts.push({ ...a, tab: 'Circuits', target: cid });
     }
@@ -1354,7 +1510,7 @@
     return pl;
   }
 
-  function mutAddPoint(state, board, suffix, preset, circuitKey, equipment = '', qty = null, distM = null, remoteBox = '', spotLabel = '', slot = null, notes = '') {
+  function mutAddPoint(state, board, suffix, preset, circuitKey, equipment = '', qty = null, distM = null, remoteBox = '', spotLabel = '', slot = null, notes = '', switchSkuOverride = '', socketSkuOverride = '') {
     const pl = state.places.find(p => p.name.toLowerCase() === String(board || '').toLowerCase() && p.status !== 'Removed');
     if (!pl) throw new Error(`Board '${board}' not found.`);
     const ckt = _findCircuit(state, circuitKey);
@@ -1366,6 +1522,10 @@
     if (state.plan.some(p => p.pointName.toLowerCase() === ptName.toLowerCase() && p.status !== 'Removed')) {
       throw new Error(`Active point '${ptName}' already exists.`);
     }
+    const swOv = String(switchSkuOverride || '').trim();
+    const skOv = String(socketSkuOverride || '').trim();
+    if (swOv && !lookupSkuByCat(state.legrandCatalog, swOv)) throw new Error(`Switch SKU '${swOv}' not found in Legrand_Catalog.`);
+    if (skOv && !lookupSkuByCat(state.legrandCatalog, skOv)) throw new Error(`Socket SKU '${skOv}' not found in Legrand_Catalog.`);
     const distMm = (distM === null || distM === undefined || distM === '') ? null : (Number(distM) > 0 ? Math.round(Number(distM) * 1000) : null);
     const pt = {
       row: null, board: pl.name, slot: (slot !== null && slot !== undefined && String(slot).trim() !== '') ? Math.trunc(Number(slot)) : null,
@@ -1373,6 +1533,7 @@
       equipment: equipment || '', qty: (qty && Number(qty) > 1) ? Math.trunc(Number(qty)) : null,
       distMm, spotLabel: spotLabel || equipment || preset, status: 'Active',
       wireCountOverride: '', sharedNEFrom: '', wireSizeOverride: null, wattsOverride: null, notes: notes || '',
+      switchSkuOverride: swOv, socketSkuOverride: skOv,
     };
     state.plan.push(pt);
     return pt;
@@ -1412,7 +1573,7 @@
       const v = patch.distM;
       pt.distMm = (v === null || v === undefined || String(v).trim() === '') ? null : Math.round(Math.max(0, Number(v)) * 1000);
     }
-    for (const k of ['board', 'slot', 'suffix', 'preset', 'circuitId', 'remoteBox', 'equipment', 'qty', 'distMm', 'spotLabel', 'status', 'wireCountOverride', 'sharedNEFrom', 'wireSizeOverride', 'wattsOverride', 'notes']) {
+    for (const k of ['board', 'slot', 'suffix', 'preset', 'circuitId', 'remoteBox', 'equipment', 'qty', 'distMm', 'spotLabel', 'status', 'wireCountOverride', 'sharedNEFrom', 'wireSizeOverride', 'wattsOverride', 'notes', 'switchSkuOverride', 'socketSkuOverride']) {
       if (k in patch) {
         if (k === 'slot') {
           const v = patch[k];
@@ -1421,6 +1582,12 @@
           const cs = String(patch[k] || '').trim().replace(/\s+/g, '_');
           if (!cs) throw new Error('Point suffix cannot be blank.');
           pt[k] = cs;
+        } else if (k === 'switchSkuOverride' || k === 'socketSkuOverride') {
+          const cleanSku = String(patch[k] || '').trim();
+          if (cleanSku && !lookupSkuByCat(state.legrandCatalog, cleanSku)) {
+            throw new Error(`SKU '${cleanSku}' not found in Legrand_Catalog.`);
+          }
+          pt[k] = cleanSku;
         } else {
           pt[k] = patch[k];
         }
@@ -1752,6 +1919,117 @@
     return { balancedCount: targets.length, totalsW: totals, invTotalsW: invTotals, sameBoardGrouped: keepSameBoardSamePhase };
   }
 
+  function mutUpdateControl(state, controlName, patch = {}) {
+    const cn = String(controlName || '').toLowerCase();
+    const ct = state.controls.find(x => x.name.toLowerCase() === cn && x.status !== 'Removed') || state.controls.find(x => x.name.toLowerCase() === cn);
+    if (!ct) throw new Error(`Control '${controlName}' not found.`);
+    for (const k of ['hostBoard', 'linkDistMm', 'slot', 'action', 'replacesMain', 'status', 'notes', 'deviceSkuOverride']) {
+      if (k in patch) {
+        const v = patch[k];
+        if (k === 'slot') {
+          ct[k] = (v === null || v === undefined || String(v).trim() === '') ? null : Math.trunc(Number(v));
+        } else if (k === 'deviceSkuOverride') {
+          const cleanSku = String(v || '').trim();
+          if (cleanSku && !lookupSkuByCat(state.legrandCatalog, cleanSku)) {
+            throw new Error(`Device SKU '${cleanSku}' not found in Legrand_Catalog.`);
+          }
+          ct[k] = cleanSku;
+        } else {
+          ct[k] = v;
+        }
+      }
+    }
+    return ct;
+  }
+
+  function mutBulkSwapSku(state, targetCatNo, scopeType = 'all', scopeValue = '', matchRole = 'switch', matchValue = '', allowCrossSeries = false) {
+    const cleanTarget = String(targetCatNo || '').trim();
+    let targetSku = null;
+    if (cleanTarget) {
+      targetSku = lookupSkuByCat(state.legrandCatalog, cleanTarget);
+      if (!targetSku) throw new Error(`Target SKU '${cleanTarget}' not found in Legrand_Catalog.`);
+    }
+    const der = computeDerived(state, null);
+    const pdMap = der.placesDerived;
+    const placesByName = {};
+    for (const p of state.places) placesByName[p.name] = p;
+    const mv = String(matchValue || '').trim().toLowerCase();
+    const sv = String(scopeValue || '').trim().toLowerCase();
+
+    const inScope = (boardName) => {
+      const pl = placesByName[boardName];
+      const pd = pdMap[boardName];
+      if (!pl || !pd || pl.status !== 'Active') return false;
+      if (targetSku && !allowCrossSeries) {
+        if (pd.activeSeries && targetSku.series && pd.activeSeries !== targetSku.series) return false;
+      }
+      if (scopeType === 'all' || !sv) return true;
+      if (scopeType === 'floor') return String(pd.floor || '').toLowerCase() === sv;
+      if (scopeType === 'area') return String(pl.area || '').toLowerCase() === sv;
+      if (scopeType === 'board') return String(pl.name || '').toLowerCase() === sv;
+      if (scopeType === 'series') return String(pd.activeSeries || '').toLowerCase() === sv;
+      return true;
+    };
+
+    const updatedItems = [];
+    const boardsTouched = new Set();
+
+    if (matchRole === 'switch' || matchRole === 'socket') {
+      for (const pt of state.plan) {
+        if (pt.status !== 'Active') continue;
+        const pc = der.planCalc[pt.pointName] || {};
+        if (matchRole === 'switch') {
+          const hostBd = pc.resolvedSwBoard || '';
+          if (!hostBd || (pc.baseSwM || 0) <= 0 || !inScope(hostBd)) continue;
+          const devKey = String(pc.switchDevice || '').toLowerCase();
+          const curOv = String(pt.switchSkuOverride || '').toLowerCase();
+          const presetL = String(pt.preset || '').toLowerCase();
+          if (mv && mv !== devKey && mv !== presetL && mv !== curOv) continue;
+          if ((pt.switchSkuOverride || '') !== cleanTarget) {
+            pt.switchSkuOverride = cleanTarget;
+            updatedItems.push(pt.pointName);
+            boardsTouched.add(hostBd);
+          }
+        } else {
+          const hostBd = pc.resolvedSockBox || '';
+          if (!hostBd || (pc.baseSockM || 0) <= 0 || !inScope(hostBd)) continue;
+          const devKey = String(pc.socketDevice || '').toLowerCase();
+          const curOv = String(pt.socketSkuOverride || '').toLowerCase();
+          const presetL = String(pt.preset || '').toLowerCase();
+          if (mv && mv !== devKey && mv !== presetL && mv !== curOv) continue;
+          if ((pt.socketSkuOverride || '') !== cleanTarget) {
+            pt.socketSkuOverride = cleanTarget;
+            updatedItems.push(pt.pointName);
+            boardsTouched.add(hostBd);
+          }
+        }
+      }
+    } else if (matchRole === 'control') {
+      for (const ct of state.controls) {
+        if (ct.status !== 'Active') continue;
+        const hostBd = ct.hostBoard || '';
+        if (!hostBd || !inScope(hostBd)) continue;
+        const actL = String(ct.action || '').toLowerCase();
+        const curOv = String(ct.deviceSkuOverride || '').toLowerCase();
+        if (mv && mv !== actL && mv !== curOv) continue;
+        if ((ct.deviceSkuOverride || '') !== cleanTarget) {
+          ct.deviceSkuOverride = cleanTarget;
+          updatedItems.push(ct.name);
+          boardsTouched.add(hostBd);
+        }
+      }
+    } else {
+      throw new Error(`Unsupported matchRole '${matchRole}'. Use 'switch', 'socket', or 'control'.`);
+    }
+
+    return {
+      updatedCount: updatedItems.length,
+      boardsTouched: [...boardsTouched].sort(),
+      targetCatNo: cleanTarget || 'AUTO',
+      items: updatedItems.slice(0, 25),
+    };
+  }
+
   function dispatchMutation(baseline, st, action, p = {}) {
     if (action === 'set_diversity') {
       st.diversityFactor = Math.max(0.1, Math.min(1.0, Number(p.value)));
@@ -1766,24 +2044,15 @@
     if (action === 'add_board') return mutAddBoard(st, p.area, p.suffix, p.kind || 'Switchboard', p.desc || '', p.heightMm ?? 1200, p.plateOverride ?? null, p.notes || '', p.seriesOverride || '');
     if (action === 'update_board') return mutUpdateBoard(st, p.boardName, p.patch);
     if (action === 'remove_board') return mutRemoveBoard(st, p.boardName);
-    if (action === 'add_point') return mutAddPoint(st, p.board, p.suffix, p.preset, p.circuitKey, p.equipment || '', p.qty ?? null, p.distM ?? null, p.remoteBox || '', p.spotLabel || '', p.slot ?? null, p.notes || '');
+    if (action === 'add_point') return mutAddPoint(st, p.board, p.suffix, p.preset, p.circuitKey, p.equipment || '', p.qty ?? null, p.distM ?? null, p.remoteBox || '', p.spotLabel || '', p.slot ?? null, p.notes || '', p.switchSkuOverride || '', p.socketSkuOverride || '');
     if (action === 'update_point') return mutUpdatePoint(st, p.pointName, p.patch);
     if (action === 'remove_point') return mutRemovePoint(st, p.pointName);
     if (action === 'update_board_slots') return mutUpdateBoardSlots(st, p.boardName, p.orderedRefs);
     if (action === 'upsert_trunk_hop') return mutUpsertTrunkHop(st, p.circuitKey, Number(p.hopNum), p.fromPlace, p.toPlace, Number(p.lengthM), p.conduitGroup || '', p.hopNotes || '');
     if (action === 'upsert_route_hop') return mutUpsertRouteHop(st, p.circuitWays, p.fromPlace, p.toPlace, Number(p.lengthM), p.conduitGroup || '');
     if (action === 'assign_route_group') return mutAssignRouteGroup(st, p.circuitWays, p.targetGroup);
-    if (action === 'update_control') {
-      const ct = st.controls.find(x => x.name === p.controlName);
-      if (!ct) throw new Error(`Control '${p.controlName}' not found.`);
-      for (const k of ['hostBoard', 'linkDistMm', 'slot', 'action', 'replacesMain', 'status', 'notes']) {
-        if (k in (p.patch || {})) {
-          const v = p.patch[k];
-          ct[k] = k === 'slot' ? ((v === null || v === undefined || String(v).trim() === '') ? null : Math.trunc(Number(v))) : v;
-        }
-      }
-      return ct;
-    }
+    if (action === 'update_control') return mutUpdateControl(st, p.controlName, p.patch || {});
+    if (action === 'bulk_swap_sku') return mutBulkSwapSku(st, p.targetCatNo || '', p.scopeType || 'all', p.scopeValue || '', p.matchRole || 'switch', p.matchValue || '', Boolean(p.allowCrossSeries));
     if (action === 'auto_balance_phases') return mutAutoBalancePhases(st, p.filterDb || 'ALL', p.keepSameBoardSamePhase ?? true);
     if (action === 'revert_change') return revertSingleChange(baseline, st, p.change);
     throw new Error(`Unsupported mutation action: ${action}`);
@@ -1810,7 +2079,10 @@
       { type: 'function', name: 'update_board', description: 'Update board desc, heightMm, plateOverride, seriesOverride (Places!W), suffix, or notes.', parameters: { type: 'object', properties: { board_name: { type: 'string' }, desc: { type: 'string' }, heightMm: { type: 'integer' }, plateOverride: { type: 'integer' }, suffix: { type: 'string' }, notes: { type: 'string' }, seriesOverride: seriesProp }, required: ['board_name'] } },
       { type: 'function', name: 'remove_board', description: "Archive a board (Status='Removed'; checks dependencies).", parameters: { type: 'object', properties: { board_name: { type: 'string' } }, required: ['board_name'] } },
       { type: 'function', name: 'add_point', description: 'Add a new point/module on a board.', parameters: { type: 'object', properties: { board: { type: 'string' }, suffix: { type: 'string' }, preset: { type: 'string' }, circuit_key: { type: 'string' }, equipment: { type: 'string' }, qty: { type: 'integer' }, dist_m: { type: 'number' }, remote_box: { type: 'string' }, spot_label: { type: 'string' }, slot: { type: 'integer' } }, required: ['board', 'suffix', 'preset', 'circuit_key'] } },
-      { type: 'function', name: 'update_point', description: 'Update point properties (board, suffix, preset, circuitKey, equipment, qty, distM, slot, overrides, notes).', parameters: { type: 'object', properties: { point_name: { type: 'string' }, board: { type: 'string' }, suffix: { type: 'string' }, preset: { type: 'string' }, circuitKey: { type: 'string' }, equipment: { type: 'string' }, qty: { type: 'integer' }, distM: { type: 'number' }, remoteBox: { type: 'string' }, wattsOverride: { type: 'integer' }, wireSizeOverride: { type: 'number' }, slot: { type: 'integer' }, notes: { type: 'string' } }, required: ['point_name'] } },
+      { type: 'function', name: 'update_point', description: 'Update point properties (board, suffix, preset, circuitKey, equipment, qty, distM, slot, switchSkuOverride, socketSkuOverride, overrides, notes).', parameters: { type: 'object', properties: { point_name: { type: 'string' }, board: { type: 'string' }, suffix: { type: 'string' }, preset: { type: 'string' }, circuitKey: { type: 'string' }, equipment: { type: 'string' }, qty: { type: 'integer' }, distM: { type: 'number' }, remoteBox: { type: 'string' }, wattsOverride: { type: 'integer' }, wireSizeOverride: { type: 'number' }, slot: { type: 'integer' }, switchSkuOverride: { type: 'string' }, socketSkuOverride: { type: 'string' }, notes: { type: 'string' } }, required: ['point_name'] } },
+      { type: 'function', name: 'search_legrand_catalog', description: 'Search curated Aug 2026 Legrand modular catalog (726 SKUs across 7 finishes) by keyword, series, or category.', parameters: { type: 'object', properties: { query: { type: 'string' }, series: { type: 'string' }, category: { type: 'string' } } } },
+      { type: 'function', name: 'update_control', description: 'Update an extra Control row including deviceSkuOverride (Controls!Y Cat. No., or "" for Auto).', parameters: { type: 'object', properties: { control_name: { type: 'string' }, hostBoard: { type: 'string' }, slot: { type: 'integer' }, action: { type: 'string' }, deviceSkuOverride: { type: 'string' }, notes: { type: 'string' } }, required: ['control_name'] } },
+      { type: 'function', name: 'bulk_swap_sku', description: 'Bulk-assign (or clear to "" for Auto) a Legrand Cat. No. across matching active modules by scope (all/floor/area/board/series) and role (switch/socket/control).', parameters: { type: 'object', properties: { target_cat_no: { type: 'string' }, scope_type: { type: 'string', enum: ['all', 'floor', 'area', 'board', 'series'] }, scope_value: { type: 'string' }, match_role: { type: 'string', enum: ['switch', 'socket', 'control'] }, match_value: { type: 'string' }, allow_cross_series: { type: 'boolean' } }, required: ['target_cat_no', 'match_role', 'match_value'] } },
       { type: 'function', name: 'remove_point', description: "Archive a point (Status='Removed').", parameters: { type: 'object', properties: { point_name: { type: 'string' } }, required: ['point_name'] } },
       { type: 'function', name: 'upsert_trunk_hop', description: 'Create or update a Trunk_Hops segment.', parameters: { type: 'object', properties: { circuit_key: { type: 'string' }, hop_num: { type: 'integer' }, from_place: { type: 'string' }, to_place: { type: 'string' }, length_m: { type: 'number' }, conduit_group: { type: 'string' }, hop_notes: { type: 'string' } }, required: ['circuit_key', 'hop_num', 'from_place', 'to_place', 'length_m'] } },
       { type: 'function', name: 'auto_balance_phases', description: 'Auto-balance R, Y, and B phases (MUT-10 same-board grouping enabled by default).', parameters: { type: 'object', properties: { filter_db: { type: 'string', enum: ['ALL', 'DB1', 'DB2', 'DB3', 'DB4'] }, keep_same_board_same_phase: { type: 'boolean' } } } },
@@ -1895,6 +2167,35 @@
       const r = mutUpsertTrunkHop(state, args.circuit_key, args.hop_num, args.from_place, args.to_place, args.length_m, args.conduit_group || '', args.hop_notes || '');
       return [{ ok: true, hop: `#${r.hopNum} ${r.fromPlace}→${r.toPlace} (${r.lengthMm}mm)` }, true];
     }
+    if (name === 'search_legrand_catalog') {
+      const q = String(args.query || '').trim().toLowerCase();
+      const ser = String(args.series || '').trim().toLowerCase();
+      const cat = String(args.category || '').trim().toLowerCase();
+      const items = (state.legrandCatalog?.catalogItems || []);
+      const hits = items.filter(x =>
+        (!ser || String(x.series || '').toLowerCase().includes(ser)) &&
+        (!cat || String(x.pickerGroup || x.itemKey || '').toLowerCase().includes(cat)) &&
+        (!q || String(x.catNo || '').toLowerCase().includes(q) || String(x.desc || '').toLowerCase().includes(q) || String(x.variantTag || '').toLowerCase().includes(q) || String(x.itemKey || '').toLowerCase().includes(q))
+      ).slice(0, 30).map(x => ({
+        catNo: x.catNo, series: x.series, group: x.pickerGroup || x.itemKey,
+        variant: x.variantTag || '', mods: x.mods, mrp: x.mrp, netPrice: x.netPrice,
+        desc: x.desc, isDefault: Boolean(x.isDefault),
+      }));
+      return [{ count: hits.length, items: hits }, false];
+    }
+    if (name === 'update_control') {
+      const patch = {};
+      for (const [k, v] of Object.entries(args)) {
+        if (k === 'control_name') continue;
+        patch[k] = (k === 'slot' && v === 0) ? null : v;
+      }
+      const r = mutUpdateControl(state, args.control_name, patch);
+      return [{ ok: true, control: r.name, deviceSkuOverride: r.deviceSkuOverride || '' }, true];
+    }
+    if (name === 'bulk_swap_sku') {
+      const r = mutBulkSwapSku(state, args.target_cat_no || '', args.scope_type || 'all', args.scope_value || '', args.match_role || 'switch', args.match_value || '', Boolean(args.allow_cross_series));
+      return [{ ok: true, ...r }, true];
+    }
     if (name === 'auto_balance_phases') return [{ ok: true, ...mutAutoBalancePhases(state, args.filter_db || 'ALL', args.keep_same_board_same_phase ?? true) }, true];
     return [{ error: `Unknown tool '${name}'` }, false];
   }
@@ -1905,9 +2206,9 @@
     const legDef = state.legrandCatalog?.defaults || {};
     const seriesNames = (state.legrandCatalog?.seriesOptions || []).map(s => s.name);
     return (
-      'You are the KT7/2402 Electrical Planning Studio AI Co-Pilot operating on the user\'s LOCAL STAGED DRAFT (Schema v7.3).\n' +
+      'You are the KT7/2402 Electrical Planning Studio AI Co-Pilot operating on the user\'s LOCAL STAGED DRAFT (Schema v7.4).\n' +
       'Every tool call modifies ONLY the local browser draft. The user reviews the visual diff and clicks Push to Sheet with PIN separately — execute requested draft changes directly unless genuinely ambiguous.\n' +
-      'Strictly obey the live AI_Skills rules below (NEVER put commas in Circuit IDs, keep Inverter & Mains Neutrals separate, only DB→Switchboard→Switchboard in Trunk_Hops, remote drops stay in Plan!M, archive via Status=\'Removed\', respect Places!W Series Overrides & 9M Arteor guard).\n\n' +
+      'Strictly obey the live AI_Skills rules below (NEVER put commas in Circuit IDs, keep Inverter & Mains Neutrals separate, only DB→Switchboard→Switchboard in Trunk_Hops, remote drops stay in Plan!M, archive via Status=\'Removed\', respect Places!W Series Overrides, Plan!AL:AM & Controls!Y per-module Legrand Cat. No. overrides, and 9M Arteor guard).\n\n' +
       `CURRENT APARTMENT TOTALS: ${t.activeBoards} active boards/boxes, ${t.activeCircuits} final circuits, ${t.activePoints} pts, ` +
       `Connected ${t.connectedKw} kW, Realistic ${t.realisticKw} kW (${t.demandKw} kW @ ${Math.round((state.diversityFactor ?? 0.5) * 100)}% vs ${t.sanctionedLimitKw} kW limit), ` +
       `Inverter ${t.invRealisticKw} kW (${t.invKva} kVA), Est. Core+Legrand BoQ ₹${der.boq.grandTotalCost.toLocaleString('en-IN')}, Errors=${t.errors}, Warnings=${t.warnings}.\n` +

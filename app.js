@@ -1252,6 +1252,7 @@
         u.parts.push(m);
         u.widthM += m.widthM;
         u.unitPrice += (m.unitPrice || 0);
+        if (m.isCustomSku) u.hasCustomSku = true;
         if (m.catNo && !u.catNos.includes(m.catNo)) u.catNos.push(m.catNo);
       } else {
         const u = {
@@ -1269,6 +1270,7 @@
           switchedFrom: m.switchedFrom,
           rawSlot: m.rawSlot,
           unitPrice: m.unitPrice || 0,
+          hasCustomSku: Boolean(m.isCustomSku),
           catNos: m.catNo ? [m.catNo] : [],
           parts: [m],
         };
@@ -1280,7 +1282,7 @@
   }
 
   function renderDeviceGlyphSvg(part) {
-    const dev = (part.device || '').toLowerCase();
+    const dev = ((part.isCustomSku && part.skuDesc) ? part.skuDesc : (part.device || '')).toLowerCase();
     const isSock = part.kind === 'point_socket' || part.kind === 'remote_socket' || dev.includes('socket');
     if (dev.includes('usb')) {
       return `
@@ -1492,6 +1494,7 @@
 
           <div class="flex flex-wrap items-center gap-1.5">
             <button id="btnPlateToRoute" class="btn text-xs" title="Jump to this board's route in Tab 1">Route ↗</button>
+            <button id="btnPlateBulkSwap" class="btn text-xs" title="Bulk swap Legrand catalog SKUs across rooms, floors, or devices">⇄ Bulk Swap</button>
             ${pl.kind === 'Switchboard' ? `<button id="btnPlateSplit" class="btn text-xs">✂ Split</button>` : ''}
             <button id="btnPlateAddMod" class="btn-primary text-xs">+ Module</button>
             <button id="btnPlateEditBoard" class="btn text-xs">✎ Edit</button>
@@ -1525,8 +1528,8 @@
       <!-- Authentic Multi-Row Physical Modular Plate Frame -->
       <div class="card rounded-xl p-4 space-y-3">
         <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--muted)]">
-          <span>Physical Left → Right Layout · <strong class="text-[var(--fg)]">${esc(pd.activeSeries || 'Modular Plate')}</strong> (drag tiles or use ◀ ▶ to save <code class="font-mono">Board Slot</code>)</span>
-          <span class="font-mono text-[11px]"><span class="text-emerald-400">■</span> Inverter · <span class="text-blue-400">■</span> Mains</span>
+          <span>Physical Left → Right Layout · <strong class="text-[var(--fg)]">${esc(pd.activeSeries || 'Modular Plate')}</strong> (click any device icon to swap Legrand SKU · drag tiles to reorder)</span>
+          <span class="font-mono text-[11px]"><span class="text-emerald-400">■</span> Inverter · <span class="text-blue-400">■</span> Mains · <span class="text-amber-400">★</span> Custom SKU</span>
         </div>
 
         <div class="p-5 rounded-2xl border-[5px] ${themeCls} shadow-xl space-y-3 overflow-x-auto">
@@ -1545,18 +1548,26 @@
                       <div class="h-1.5 ${topBar}"></div>
                       <div class="p-2 flex-1 flex flex-col justify-between gap-1.5">
                         <div class="flex items-center justify-between gap-1 text-[10px] font-mono mod-sub whitespace-nowrap">
-                          <span>#${uIdx + 1}·${u.widthM}M${u.splitTag ? ` <span class="opacity-70">${u.splitTag}</span>` : ''}</span>
+                          <span>#${uIdx + 1}·${u.widthM}M${u.splitTag ? ` <span class="opacity-70">${u.splitTag}</span>` : ''}${u.hasCustomSku ? ' <span class="text-amber-400" title="Custom Legrand SKU Override">★</span>' : ''}</span>
                           <span class="${isInv ? 'text-emerald-400' : 'text-blue-400'} font-bold">${esc(u.way)}</span>
                         </div>
 
-                        <!-- Tactile Faceplate Glyph(s) -->
-                        <div class="my-0.5 flex items-center justify-center gap-2 py-2 px-1.5 rounded-lg border mod-well">
-                          ${u.parts.map(pt => `
-                            <div class="flex flex-col items-center">
-                              ${renderDeviceGlyphSvg(pt)}
-                              <span class="mt-0.5 text-[9px] font-mono mod-sub truncate max-w-[96px]">${esc(pt.device)}</span>
-                            </div>
-                          `).join('')}
+                        <!-- Tactile Faceplate Glyph(s) — Click any mechanism to pick Legrand Catalog SKU -->
+                        <div class="my-0.5 flex items-center justify-center gap-1.5 py-1.5 px-1 rounded-lg border mod-well">
+                          ${u.parts.map(pt => {
+                            const role = pt.kind === 'control' ? 'control' : (pt.kind === 'point_switch' ? 'switch' : 'socket');
+                            const shortLbl = pt.isCustomSku && pt.catNo ? pt.catNo : pt.device;
+                            const tip = `Click to swap Legrand SKU\nCurrent: ${pt.catNo || 'Auto'} · ${pt.skuDesc || pt.device} (${pt.widthM}M · ${fmtRs(pt.unitPrice)})${pt.isCustomSku ? ' [Custom Override]' : ' [Auto]'}`;
+                            return `
+                              <button type="button" data-sku-role="${role}" data-sku-pt="${escAttr(pt.pointName || '')}" data-sku-ctrl="${escAttr(pt.controlName || '')}" data-sku-bd="${escAttr(pl.name)}"
+                                title="${escAttr(tip)}"
+                                class="part-sku-btn flex flex-col items-center px-1 py-0.5 rounded-md hover:bg-blue-500/15 hover:ring-1 hover:ring-blue-400/60 transition cursor-pointer relative">
+                                ${pt.isCustomSku ? '<span class="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-amber-400"></span>' : ''}
+                                ${renderDeviceGlyphSvg(pt)}
+                                <span class="mt-0.5 text-[9px] font-mono ${pt.isCustomSku ? 'text-amber-300 font-semibold' : 'mod-sub'} truncate max-w-[92px]">${esc(shortLbl)}</span>
+                              </button>
+                            `;
+                          }).join('')}
                         </div>
 
                         <button data-u-kind="${u.kind}" data-u-pt="${escAttr(u.pointName)}" data-u-ctrl="${escAttr(u.controlName)}"
@@ -1570,7 +1581,7 @@
 
                         <div class="flex items-center justify-between pt-1 border-t border-current/10">
                           <button data-smove="${uIdx}" data-dir="-1" ${uIdx === 0 ? 'disabled' : ''} class="smove-btn px-1.5 py-0.5 rounded border border-current/15 text-[10px] disabled:opacity-25 cursor-pointer">◀</button>
-                          <span class="text-[9px] font-mono mod-sub truncate max-w-[85px]" title="${escAttr(u.catNos.join(' + '))}">${esc(u.catNos[0] || (u.kind === 'control' ? 'Control' : ''))}</span>
+                          <span class="text-[9px] font-mono ${u.hasCustomSku ? 'text-amber-300 font-semibold' : 'mod-sub'} truncate max-w-[85px]" title="${escAttr(u.catNos.join(' + '))}">${esc(u.catNos[0] || (u.kind === 'control' ? 'Control' : ''))}</span>
                           <button data-smove="${uIdx}" data-dir="1" ${uIdx === units.length - 1 ? 'disabled' : ''} class="smove-btn px-1.5 py-0.5 rounded border border-current/15 text-[10px] disabled:opacity-25 cursor-pointer">▶</button>
                         </div>
                       </div>
@@ -1604,9 +1615,20 @@
       mutate('update_board', { boardName: pl.name, patch: { plateOverride: v } }, `Updated ${pl.name} plate override`);
     });
     document.getElementById('btnPlateToRoute')?.addEventListener('click', () => jumpToBoardRoute(pl.name));
+    document.getElementById('btnPlateBulkSwap')?.addEventListener('click', () => openBulkSwapModal({ defaultBoard: pl.name }));
     document.getElementById('btnPlateSplit')?.addEventListener('click', () => openSplitBoardModal(pl.name));
     document.getElementById('btnPlateAddMod')?.addEventListener('click', () => openAddPointModal(pl.name));
     document.getElementById('btnPlateEditBoard')?.addEventListener('click', () => openEditBoardModal(pl.name));
+
+    document.querySelectorAll('.part-sku-btn').forEach(b => b.addEventListener('click', e => {
+      e.stopPropagation();
+      openSkuPickerModal({
+        role: b.dataset.skuRole,
+        pointName: b.dataset.skuPt,
+        controlName: b.dataset.skuCtrl,
+        boardName: b.dataset.skuBd,
+      });
+    }));
 
     document.querySelectorAll('.tile-inspect-btn').forEach(b => b.addEventListener('click', () => {
       if (b.dataset.uKind === 'control' && b.dataset.uCtrl) openEditControlModal(b.dataset.uCtrl);
@@ -1859,12 +1881,12 @@
     const wb = document.getElementById('workbench');
     wb.innerHTML = `
       <div class="space-y-3">
-        <!-- 6 Clean BoQ Summary Cards (v7.3 Mixed-Series Legrand Reconciled!) -->
+        <!-- 6 Clean BoQ Summary Cards (v7.4 Mixed-Series + Custom SKU Legrand Reconciled!) -->
         <div class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-2.5 font-mono tnum">
           ${[
             ['Polycab Wires', b.wireCost, d.wireCost, `${b.wire.reduce((s, w) => s + w.meters, 0).toFixed(0)} m total`],
             ['DX³ Switchgear', b.switchgearCost, d.switchgearCost, `${b.switchgearDinMods} DIN mods`],
-            ['Legrand Mechs', b.mechanismsCost, d.mechanismsCost, `${b.mechanismsCount} units`],
+            ['Legrand Mechs', b.mechanismsCost, d.mechanismsCost, `${b.mechanismsCount} units${b.customSkuCount ? ` · ${b.customSkuCount} custom` : ''}`],
             ['Plates + GI Box', b.platesCost, d.platesCost, `${fmtRsShort(b.platesOnlyCost)} + ${fmtRsShort(b.giBoxesCost)}`],
             ['PVC Conduits', b.conduitCost, d.conduitCost, `${b.conduitMeters}m (+${fmtRsShort(b.unassignedConduitCost)} ungrp)`],
             ['CORE + LEGRAND', b.grandTotalCost, d.grandTotalCost, 'Excl. appliances/DBs'],
@@ -1890,7 +1912,7 @@
                   ${t.errors > 0 ? `${t.errors} 🔴 Fix before push` : '0 🔴 Ready to push'}
                 </span>
               </div>
-              <div class="text-[11px] text-[var(--muted)]">Strict v7.3 Data-Only Contract: writable columns only · verifies <code class="font-mono">Review!E6</code> &amp; appends 1 row to <code class="font-mono">Change_Log</code></div>
+              <div class="text-[11px] text-[var(--muted)]">Strict v7.4 Data-Only Contract: writable columns only · verifies <code class="font-mono">Review!E6</code> &amp; appends 1 row to <code class="font-mono">Change_Log</code></div>
             </div>
             <div class="flex flex-wrap items-center gap-2">
               <input id="pushWhyInp" type="text" placeholder="Change_Log reason (optional)…" class="inp text-xs w-52" />
@@ -1900,7 +1922,7 @@
           </div>
 
           ${diff.totalChanges === 0 ? `
-            <div class="p-6 text-center text-[var(--muted)] text-xs">No staged local edits — everything matches your live KT7/2402 v7.3 Google Sheet.</div>
+            <div class="p-6 text-center text-[var(--muted)] text-xs">No staged local edits — everything matches your live KT7/2402 v7.4 Google Sheet.</div>
           ` : `
             <div class="px-3 py-1.5 border-b border-[var(--border)] bg-[var(--surface2)]/40 flex flex-wrap items-center gap-1">
               ${['ALL', ...diff.tabsTouched].map(tb => `
@@ -1946,11 +1968,11 @@
 
         <!-- Reference BoQ Breakdown: Legrand Series + Wires + Conduits -->
         <div class="grid grid-cols-1 xl:grid-cols-3 gap-3">
-          <!-- Legrand v7.3 Series Breakdown -->
+          <!-- Legrand v7.4 Series Breakdown -->
           <div class="card rounded-xl overflow-hidden">
-            <div class="px-3 py-2 border-b border-[var(--border)] flex items-center justify-between">
-              <span class="font-semibold text-xs">Legrand Series Breakdown (v7.3)</span>
-              <span class="text-[10px] font-mono text-[var(--muted)]">Live Dealer Net ₹</span>
+            <div class="px-3 py-2 border-b border-[var(--border)] flex items-center justify-between gap-2">
+              <span class="font-semibold text-xs">Legrand Series Breakdown (v7.4)</span>
+              <button id="btnBoqBulkSwap" class="btn text-[11px] py-0.5 px-2">⇄ Bulk Swap SKUs</button>
             </div>
             <table class="w-full text-left border-collapse text-xs font-mono tnum">
               <thead class="card2 text-[var(--muted)] text-[10px]">
@@ -2024,9 +2046,46 @@
             </div>
           </div>
         </div>
+        ${(b.customSkuBreakdown || []).length ? `
+          <div class="card rounded-xl overflow-hidden">
+            <div class="px-3 py-2 border-b border-[var(--border)] flex items-center justify-between gap-2">
+              <span class="font-semibold text-xs">★ Active Custom Legrand SKU Overrides (${b.customSkuCount} modules · mirrors <code class="font-mono">Dealer_Order</code> Sec 3A)</span>
+              <span class="font-mono tnum text-xs font-semibold">${fmtRs((b.customSkuBreakdown || []).reduce((s, x) => s + x.totalNet, 0))}</span>
+            </div>
+            <div class="overflow-x-auto">
+              <table class="w-full text-left border-collapse text-xs font-mono tnum">
+                <thead class="card2 text-[var(--muted)] text-[10px]">
+                  <tr>
+                    <th class="py-1.5 px-2.5">Cat. No.</th>
+                    <th class="py-1.5 px-2">Series</th>
+                    <th class="py-1.5 px-2">Legrand Description</th>
+                    <th class="py-1.5 px-1.5 text-center">M</th>
+                    <th class="py-1.5 px-1.5 text-right">Qty</th>
+                    <th class="py-1.5 px-2 text-right">Unit Net</th>
+                    <th class="py-1.5 px-2.5 text-right">Net Total</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-[var(--border)]/70">
+                  ${(b.customSkuBreakdown || []).map(x => `
+                    <tr>
+                      <td class="py-1.5 px-2.5 font-bold text-amber-400">${esc(x.catNo)}</td>
+                      <td class="py-1.5 px-2 text-[var(--muted)] whitespace-nowrap">${esc(x.series)}</td>
+                      <td class="py-1.5 px-2 font-sans">${esc(x.desc)}</td>
+                      <td class="py-1.5 px-1.5 text-center">${x.mods}M</td>
+                      <td class="py-1.5 px-1.5 text-right font-semibold">${x.qty}</td>
+                      <td class="py-1.5 px-2 text-right">${fmtRs(x.unitNet)}</td>
+                      <td class="py-1.5 px-2.5 text-right font-semibold">${fmtRs(x.totalNet)}</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ` : ''}
       </div>
     `;
 
+    document.getElementById('btnBoqBulkSwap')?.addEventListener('click', () => openBulkSwapModal());
     document.querySelectorAll('.dtab-btn').forEach(b => b.addEventListener('click', () => { UI.diffTabFilter = b.dataset.dtab; renderBoqDiffWorkbench(); }));
     document.querySelectorAll('.revert-chg-btn').forEach(b => b.addEventListener('click', async () => {
       const chg = filteredDiff[Number(b.dataset.revIdx)];
@@ -2357,6 +2416,34 @@
     const activeCkts = st.circuits.filter(c => c.status !== 'Removed' && !UI.data.derived.circuitsDerived[c.id]?.isFeeder);
     const activeBoards = st.places.filter(p => p.status !== 'Removed' && (p.kind === 'Switchboard' || p.kind === 'Remote Socket Box'));
     const initDistStr = pt.distMm != null ? String(round2(pt.distMm / 1000)) : '';
+    const pc = UI.data.derived.planCalc[pt.pointName] || {};
+    const swBoardName = pc.resolvedSwBoard || pt.board;
+    const skBoardName = pc.resolvedSockBox || pt.board;
+    const swMod = (UI.data.derived.placesDerived[swBoardName]?.modules || []).find(m => m.kind === 'point_switch' && m.pointName === pt.pointName) || null;
+    const skMod = (UI.data.derived.placesDerived[skBoardName]?.modules || []).find(m => (m.kind === 'point_socket' || m.kind === 'remote_socket') && m.pointName === pt.pointName) || null;
+    const skuRowHtml = (role, mod, colLbl, hostBd) => {
+      if (!mod) return '';
+      const isCust = Boolean(mod.isCustomSku);
+      const deltaVsAuto = isCust ? (mod.unitPrice - (mod.autoPrice || 0)) : 0;
+      return `
+        <div class="flex flex-wrap items-center justify-between gap-2 p-2 rounded-lg border border-[var(--border)] bg-[var(--bg)]">
+          <div class="min-w-0 flex-1">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="text-[10px] font-mono uppercase tracking-wider text-[var(--muted)]">${role === 'switch' ? 'Switch / Control' : 'Socket / Outlet'} (${colLbl})</span>
+              <span class="px-1.5 py-0.2 rounded font-mono text-[10px] ${isCust ? 'bg-amber-500/20 text-amber-400 font-semibold' : 'card2 text-[var(--muted)]'}">${isCust ? '★ Custom' : 'Auto'}</span>
+              <span class="font-mono font-bold text-xs">${esc(mod.catNo || '—')}</span>
+              <span class="font-mono text-[11px] text-[var(--muted)]">${mod.widthM}M · ${fmtRs(mod.unitPrice)}</span>
+              ${isCust && deltaVsAuto !== 0 ? `<span class="font-mono text-[10px] ${deltaVsAuto < 0 ? 'text-emerald-400' : 'text-amber-400'}">(${fmtDeltaRs(deltaVsAuto)} vs Auto)</span>` : ''}
+            </div>
+            <div class="text-[11px] text-[var(--muted)] truncate mt-0.5" title="${escAttr(mod.skuDesc || mod.device)}">${esc(mod.skuDesc || mod.device)} <span class="opacity-70">· @ ${esc(hostBd)}</span></div>
+          </div>
+          <div class="flex items-center gap-1 shrink-0">
+            ${isCust ? `<button type="button" data-reset-sku="${role}" class="ep-reset-sku btn-ghost text-[11px] px-2 py-1 text-amber-400" title="Reset back to Auto Default">↺ Auto</button>` : ''}
+            <button type="button" data-pick-sku="${role}" data-pick-bd="${escAttr(hostBd)}" class="ep-pick-sku btn text-xs py-1">Swap SKU…</button>
+          </div>
+        </div>
+      `;
+    };
 
     openModal(`
       <div class="px-4 py-3 border-b border-[var(--border)] flex items-center justify-between shrink-0">
@@ -2440,6 +2527,18 @@
             <div class="text-[11px] text-[var(--muted)]">Defines where this remote socket's wire originates (direct drop from a Switchboard or daisy-chained from an earlier Remote Box).</div>
           </div>
         </div>
+
+        <!-- v7.4 Per-Module Legrand Catalog Hardware Selection (Plan!AL / Plan!AM) -->
+        ${(swMod || skMod) ? `
+          <div class="card2 rounded-xl p-3 space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <div class="font-semibold">Legrand Modular Hardware (Aug 2026 Catalog)</div>
+              <span class="text-[10px] font-mono text-[var(--muted)]">Blank = Auto from Preset + Board Series</span>
+            </div>
+            ${skuRowHtml('switch', swMod, 'Plan!AL', swBoardName)}
+            ${skuRowHtml('socket', skMod, 'Plan!AM', skBoardName)}
+          </div>
+        ` : ''}
 
         <!-- Backlog #3: Explicit Supply Flip with Reuse vs. Force New Dedicated Circuit -->
         <div class="card2 rounded-xl p-3 space-y-2.5">
@@ -2542,6 +2641,19 @@
     supSel.addEventListener('change', refreshReuseHint);
 
     document.getElementById('mClose').onclick = document.getElementById('mCancel').onclick = closeModal;
+    document.querySelectorAll('.ep-pick-sku').forEach(b => b.addEventListener('click', () => {
+      openSkuPickerModal({
+        role: b.dataset.pickSku,
+        pointName: pt.pointName,
+        boardName: b.dataset.pickBd,
+        onBack: () => openEditPointModal(pt.pointName),
+      });
+    }));
+    document.querySelectorAll('.ep-reset-sku').forEach(b => b.addEventListener('click', async () => {
+      const key = b.dataset.resetSku === 'switch' ? 'switchSkuOverride' : 'socketSkuOverride';
+      await mutate('update_point', { pointName: pt.pointName, patch: { [key]: '' } }, `Reset ${pt.pointName} ${b.dataset.resetSku} SKU to Auto`);
+      openEditPointModal(pt.pointName);
+    }));
     document.getElementById('epFlipSupBtn').onclick = async () => {
       const forceNew = document.querySelector('input[name="epSupMode"]:checked')?.value === 'force-new';
       const res = await mutate('change_module_supply', {
@@ -2591,12 +2703,15 @@
     };
   }
 
-  // NEW: Edit Control Modal (fixes dead Ctrl click in Tab 2 & Controls!J cards in Tab 1)
+  // NEW: Edit Control Modal (fixes dead Ctrl click in Tab 2 & Controls!J cards in Tab 1 + v7.4 SKU Picker)
   function openEditControlModal(controlName) {
     const st = UI.data.state;
     const ct = st.controls.find(c => c.name === controlName);
     if (!ct) return;
     const actions = Object.keys(st.lists.controlActions || {});
+    const ctrlMod = (UI.data.derived.placesDerived[ct.hostBoard]?.modules || []).find(m => m.kind === 'control' && m.controlName === ct.name) || null;
+    const isCust = Boolean(ctrlMod?.isCustomSku);
+    const deltaVsAuto = isCust ? ((ctrlMod.unitPrice || 0) - (ctrlMod.autoPrice || 0)) : 0;
     openModal(`
       <div class="px-4 py-3 border-b border-[var(--border)] flex items-center justify-between shrink-0">
         <span class="font-bold text-sm">✎ Edit Extra Control: <code class="font-mono text-amber-400">${esc(ct.name)}</code></span>
@@ -2606,6 +2721,24 @@
         <div class="sm:col-span-2 card2 rounded-lg p-2 text-[11px] text-[var(--muted)]">
           Hosted on <strong class="font-mono text-[var(--fg)]">${esc(ct.hostBoard)}</strong> · Controls point <strong class="font-mono text-[var(--fg)]">${esc(ct.controlsPoint)}</strong>
         </div>
+        ${ctrlMod ? `
+          <div class="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg border border-[var(--border)] bg-[var(--bg)]">
+            <div class="min-w-0 flex-1">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="text-[10px] font-mono uppercase text-[var(--muted)]">Legrand SKU (Controls!Y)</span>
+                <span class="px-1.5 py-0.2 rounded font-mono text-[10px] ${isCust ? 'bg-amber-500/20 text-amber-400 font-semibold' : 'card2 text-[var(--muted)]'}">${isCust ? '★ Custom' : 'Auto'}</span>
+                <span class="font-mono font-bold text-xs">${esc(ctrlMod.catNo || '—')}</span>
+                <span class="font-mono text-[11px] text-[var(--muted)]">${ctrlMod.widthM}M · ${fmtRs(ctrlMod.unitPrice)}</span>
+                ${isCust && deltaVsAuto !== 0 ? `<span class="font-mono text-[10px] ${deltaVsAuto < 0 ? 'text-emerald-400' : 'text-amber-400'}">(${fmtDeltaRs(deltaVsAuto)} vs Auto)</span>` : ''}
+              </div>
+              <div class="text-[11px] text-[var(--muted)] truncate mt-0.5">${esc(ctrlMod.skuDesc || ctrlMod.device)}</div>
+            </div>
+            <div class="flex items-center gap-1 shrink-0">
+              ${isCust ? `<button type="button" id="ectResetSku" class="btn-ghost text-[11px] px-2 py-1 text-amber-400">↺ Auto</button>` : ''}
+              <button type="button" id="ectPickSku" class="btn text-xs py-1">Swap SKU…</button>
+            </div>
+          </div>
+        ` : ''}
         <label class="space-y-1"><span class="text-[var(--muted)]">Action / Device</span>
           <select id="ectAct" class="inp w-full">
             ${actions.map(a => `<option value="${escAttr(a)}" ${a === ct.action ? 'selected' : ''}>${esc(a)}</option>`).join('')}
@@ -2636,6 +2769,18 @@
       </div>
     `);
     document.getElementById('mClose').onclick = document.getElementById('mCancel').onclick = closeModal;
+    document.getElementById('ectPickSku')?.addEventListener('click', () => {
+      openSkuPickerModal({
+        role: 'control',
+        controlName: ct.name,
+        boardName: ct.hostBoard,
+        onBack: () => openEditControlModal(ct.name),
+      });
+    });
+    document.getElementById('ectResetSku')?.addEventListener('click', async () => {
+      await mutate('update_control', { controlName: ct.name, patch: { deviceSkuOverride: '' } }, `Reset ${ct.name} SKU to Auto`);
+      openEditControlModal(ct.name);
+    });
     document.getElementById('ectArch').onclick = async () => {
       if (!confirm(`Archive control ${ct.name}?`)) return;
       await mutate('update_control', { controlName: ct.name, patch: { status: 'Removed' } }, `Archived ${ct.name}`);
@@ -2655,6 +2800,453 @@
       }, `Updated ${ct.name}`);
       closeModal();
     };
+  }
+
+  // =========================================================================
+  // v7.4 SMART FILTERED LEGRAND CATALOG SKU PICKER & BULK SWAP MODALS
+  // =========================================================================
+  const SKU_PICKER_GROUPS = ['ALL', 'Switch', 'Dimmer', 'Fan Regulator', 'Socket', 'USB Charger', 'Smart / IoT', 'Curtain / Blind', 'Bell / Push', 'Data / TV', 'Specialty / Sensor', 'Blanking Plate'];
+  const PLATE_LADDER_UI = [1, 2, 3, 4, 6, 8, 9, 12, 16, 18];
+
+  function calcRecPlateUi(usedM) {
+    if (usedM <= 0) return 0;
+    for (const p of PLATE_LADDER_UI) if (p >= usedM) return p;
+    return usedM;
+  }
+
+  function guessPickerGroupForModule(mod, role) {
+    const dev = String(mod?.device || '').toLowerCase();
+    if (dev.includes('usb')) return 'USB Charger';
+    if (dev.includes('dimmer')) return 'Dimmer';
+    if (dev.includes('fan') || dev.includes('regulator')) return 'Fan Regulator';
+    if (dev.includes('motion') || dev.includes('sensor')) return 'Specialty / Sensor';
+    if (dev.includes('data') || dev.includes('rj45')) return 'Data / TV';
+    if (dev.includes('blanking')) return 'Blanking Plate';
+    if (dev.includes('smart')) return 'Smart / IoT';
+    if (role === 'socket' || dev.includes('socket')) return 'Socket';
+    return 'Switch';
+  }
+
+  function openSkuPickerModal({ role, pointName = '', controlName = '', boardName = '', onBack = null }) {
+    const st = UI.data.state;
+    const der = UI.data.derived;
+    const pl = st.places.find(p => p.name === boardName && p.status !== 'Removed') || st.places.find(p => p.name === boardName);
+    const pd = der.placesDerived[boardName];
+    if (!pl || !pd) return;
+
+    const mod = role === 'control'
+      ? (pd.modules || []).find(m => m.kind === 'control' && m.controlName === controlName)
+      : (pd.modules || []).find(m => (role === 'switch' ? m.kind === 'point_switch' : (m.kind === 'point_socket' || m.kind === 'remote_socket')) && m.pointName === pointName);
+    if (!mod) return;
+
+    const allItems = st.legrandCatalog?.catalogItems || [];
+    const activeSeries = pd.activeSeries || '';
+    const colTag = role === 'control' ? 'Controls!Y' : (role === 'switch' ? 'Plan!AL' : 'Plan!AM');
+    const targetName = role === 'control' ? controlName : pointName;
+    const curPrice = mod.unitPrice || 0;
+    const curWidthM = mod.widthM || 1;
+    const curCatNo = mod.catNo || '';
+    const isCustom = Boolean(mod.isCustomSku);
+
+    let selGroup = guessPickerGroupForModule(mod, role);
+    let sameSeriesOnly = Boolean(activeSeries);
+    let query = '';
+
+    const calcPlateImpact = (newMods) => {
+      const nextUsed = pd.usedM - curWidthM + (newMods || 1);
+      if (pl.plateOverride) {
+        if (nextUsed > pl.plateOverride) return { cls: 'bg-red-500/20 text-red-400', text: `🔴 Overflows ${pl.plateOverride}M (${nextUsed}M)` };
+        return { cls: 'bg-emerald-500/15 text-emerald-400', text: `Fits ${pl.plateOverride}M (${nextUsed}/${pl.plateOverride}M)` };
+      }
+      const nextRec = calcRecPlateUi(nextUsed);
+      if (activeSeries.startsWith('Arteor · ') && nextRec === 9) {
+        return { cls: 'bg-amber-500/20 text-amber-400', text: `⚠️ 9M Arteor (${nextUsed}M)` };
+      }
+      if (nextRec === pd.recPlateM) {
+        return { cls: 'bg-emerald-500/15 text-emerald-400', text: `Fits ${pd.recPlateM}M (${nextUsed}/${pd.recPlateM}M)` };
+      }
+      if (nextRec > pd.recPlateM) {
+        return { cls: 'bg-amber-500/20 text-amber-400', text: `Plate ${pd.recPlateM}M→${nextRec}M` };
+      }
+      return { cls: 'bg-emerald-500/15 text-emerald-400', text: `Shrinks ${pd.recPlateM}M→${nextRec}M` };
+    };
+
+    openModal(`
+      <div class="px-4 py-3 border-b border-[var(--border)] flex items-center justify-between gap-2 shrink-0">
+        <div class="min-w-0">
+          <div class="font-bold text-sm flex flex-wrap items-center gap-1.5">
+            <span>Swap ${role === 'switch' ? 'Switch / Control' : role === 'socket' ? 'Socket / Outlet' : 'Control Device'} SKU:</span>
+            <code class="font-mono text-blue-400">${esc(targetName)}</code>
+          </div>
+          <div class="text-[11px] text-[var(--muted)] mt-0.5">
+            Board <strong class="font-mono text-[var(--fg)]">${esc(boardName)}</strong> (${pd.usedM}M / ${pd.recPlateM}M) · Finish <strong class="text-[var(--fg)]">${esc(activeSeries || 'Auto')}</strong> · Writes <code class="font-mono">${colTag}</code>
+          </div>
+        </div>
+        <div class="flex items-center gap-1.5 shrink-0">
+          ${onBack ? `<button id="skpBack" class="btn text-xs">← Back</button>` : ''}
+          <button id="mClose" class="btn-ghost text-xs">✕</button>
+        </div>
+      </div>
+
+      <div class="p-3 border-b border-[var(--border)] space-y-2.5 text-xs shrink-0">
+        <!-- Current / Auto Banner -->
+        <div class="card2 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+          <div class="min-w-0">
+            <span class="text-[var(--muted)]">Active:</span>
+            <strong class="font-mono ml-1">${esc(curCatNo || 'None')}</strong>
+            <span class="font-mono text-[var(--muted)] ml-1">(${curWidthM}M · ${fmtRs(curPrice)})</span>
+            <span class="ml-1.5 px-1.5 py-0.2 rounded font-mono text-[10px] ${isCustom ? 'bg-amber-500/20 text-amber-400 font-semibold' : 'card text-[var(--muted)]'}">${isCustom ? '★ Custom Override' : 'Auto Default'}</span>
+            ${isCustom && mod.autoCatNo ? `<div class="text-[11px] text-[var(--muted)] mt-0.5">Auto Default: <code class="font-mono">${esc(mod.autoCatNo)}</code> (${mod.baseWidthM || 1}M · ${fmtRs(mod.autoPrice || 0)})</div>` : ''}
+          </div>
+          ${isCustom ? `<button id="skpResetAuto" class="btn text-xs text-amber-400 border-amber-500/40 shrink-0">↺ Reset to Auto Default</button>` : ''}
+        </div>
+
+        <!-- Search + Same Finish Toggle -->
+        <div class="flex flex-wrap items-center gap-2">
+          <input id="skpSearch" type="text" placeholder="Search Cat. No., watts, rotary, BLDC, indicator, 65W, shaver, curtain…" class="inp flex-1 min-w-[210px] text-xs" />
+          <label class="flex items-center gap-1.5 text-[11px] text-[var(--muted)] cursor-pointer select-none whitespace-nowrap">
+            <input id="skpAllFinishes" type="checkbox" ${!sameSeriesOnly ? 'checked' : ''} class="accent-blue-500" />
+            <span>Show all 7 finishes</span>
+          </label>
+        </div>
+
+        <!-- Category Filter Pills -->
+        <div id="skpGroupPills" class="flex flex-wrap gap-1"></div>
+      </div>
+
+      <!-- Filtered Catalog Results -->
+      <div id="skpList" class="flex-1 overflow-y-auto divide-y divide-[var(--border)]/60 text-xs"></div>
+
+      <div class="px-4 py-2.5 border-t border-[var(--border)] flex items-center justify-between text-[11px] text-[var(--muted)] shrink-0">
+        <span id="skpCountLbl">…</span>
+        <button id="mCancel" class="btn text-xs">Close</button>
+      </div>
+    `, 'max-w-3xl');
+
+    const applySku = async (catNo) => {
+      if (role === 'control') {
+        await mutate('update_control', { controlName, patch: { deviceSkuOverride: catNo } }, catNo ? `Set ${controlName} → ${catNo}` : `Reset ${controlName} to Auto`);
+      } else {
+        const field = role === 'switch' ? 'switchSkuOverride' : 'socketSkuOverride';
+        await mutate('update_point', { pointName, patch: { [field]: catNo } }, catNo ? `Set ${pointName} (${role}) → ${catNo}` : `Reset ${pointName} (${role}) to Auto`);
+      }
+      if (onBack) onBack();
+      else closeModal();
+    };
+
+    const renderPickerList = () => {
+      const q = query.trim().toLowerCase();
+      const basePool = allItems.filter(it => !sameSeriesOnly || !activeSeries || it.series === activeSeries);
+
+      // Update group pills with counts
+      const grpCounts = { ALL: basePool.length };
+      for (const it of basePool) {
+        const g = it.pickerGroup || 'Specialty / Sensor';
+        grpCounts[g] = (grpCounts[g] || 0) + 1;
+      }
+      const pillsEl = document.getElementById('skpGroupPills');
+      pillsEl.innerHTML = SKU_PICKER_GROUPS.filter(g => g === 'ALL' || (grpCounts[g] || 0) > 0).map(g => `
+        <button type="button" data-skg="${escAttr(g)}" class="skg-btn px-2 py-0.5 rounded-full text-[11px] border cursor-pointer transition ${
+          selGroup === g ? 'border-blue-500 bg-blue-600/20 text-blue-400 font-semibold' : 'border-[var(--border)] text-[var(--muted)] hover:text-[var(--fg)]'
+        }">${g === 'ALL' ? 'All' : esc(g)} <span class="opacity-65 font-mono text-[10px]">${grpCounts[g] || 0}</span></button>
+      `).join('');
+      pillsEl.querySelectorAll('.skg-btn').forEach(b => b.addEventListener('click', () => { selGroup = b.dataset.skg; renderPickerList(); }));
+
+      const matches = basePool.filter(it => {
+        if (selGroup !== 'ALL' && (it.pickerGroup || '') !== selGroup) return false;
+        if (!q) return true;
+        return (
+          (it.catNo || '').toLowerCase().includes(q) ||
+          (it.desc || '').toLowerCase().includes(q) ||
+          (it.variantTag || '').toLowerCase().includes(q) ||
+          (it.itemKey || '').toLowerCase().includes(q) ||
+          (it.series || '').toLowerCase().includes(q) ||
+          `${it.mods}m`.includes(q)
+        );
+      });
+
+      document.getElementById('skpCountLbl').textContent = `Showing ${matches.length} of ${basePool.length} Legrand Aug 2026 modular SKUs${sameSeriesOnly && activeSeries ? ` in ${activeSeries}` : ' across all 7 finishes'}`;
+      const listEl = document.getElementById('skpList');
+      if (!matches.length) {
+        listEl.innerHTML = `<div class="p-8 text-center text-[var(--muted)]">No Legrand SKUs match "${esc(query)}". Try switching category to <strong>All</strong> or clearing the search.</div>`;
+        return;
+      }
+
+      listEl.innerHTML = matches.slice(0, 140).map(it => {
+        const isCurrent = it.catNo === curCatNo;
+        const delta = Math.round((it.netPrice || 0) - curPrice);
+        const fit = calcPlateImpact(it.mods || 1);
+        const crossSer = Boolean(activeSeries && it.series && it.series !== activeSeries);
+        return `
+          <div data-choose-cat="${escAttr(it.catNo)}" class="skp-row px-3.5 py-2.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 hover:bg-[var(--surface2)]/60 transition cursor-pointer ${isCurrent ? 'bg-blue-600/10' : ''}">
+            <div class="min-w-0 flex-1 space-y-0.5">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="font-mono font-bold text-xs ${isCurrent ? 'text-blue-400' : ''}">${esc(it.catNo)}</span>
+                <span class="px-1.5 py-0.2 rounded card2 font-mono text-[10px] font-semibold">${it.mods}M</span>
+                ${it.variantTag && it.variantTag !== 'Standard' ? `<span class="px-1.5 py-0.2 rounded card2 text-[10px] text-[var(--muted)]">${esc(it.variantTag)}</span>` : ''}
+                ${isCurrent ? `<span class="px-1.5 py-0.2 rounded bg-blue-600/25 text-blue-300 font-mono text-[10px] font-semibold">Current</span>` : ''}
+                ${crossSer ? `<span class="px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-400 font-mono text-[10px]">${esc(it.series)}</span>` : ''}
+              </div>
+              <div class="text-xs text-[var(--fg)] leading-snug">${esc(it.desc)}</div>
+              <div class="flex flex-wrap items-center gap-2 text-[10px] font-mono text-[var(--muted)]">
+                <span>MRP ${fmtRs(it.mrp)} (${(it.discPct || 0) > 1 ? Math.round(it.discPct) : Math.round((it.discPct || 0) * 100)}% off)</span>
+                <span class="px-1.5 py-0.2 rounded ${fit.cls}">${fit.text}</span>
+              </div>
+            </div>
+            <div class="flex items-center gap-2.5 shrink-0">
+              <div class="text-right font-mono tnum">
+                <div class="font-bold text-xs">${fmtRs(it.netPrice)}</div>
+                <div class="text-[10px] ${delta < 0 ? 'text-emerald-400 font-semibold' : delta > 0 ? 'text-amber-400' : 'text-[var(--muted)]'}">
+                  ${isCurrent ? 'Selected' : fmtDeltaRs(delta)}
+                </div>
+              </div>
+              <button type="button" class="${isCurrent ? 'btn text-xs opacity-60' : 'btn-primary text-xs'} py-1 px-2.5 shrink-0">
+                ${isCurrent ? 'Keep' : 'Pick'}
+              </button>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      listEl.querySelectorAll('.skp-row').forEach(row => row.addEventListener('click', () => {
+        const chosen = row.dataset.chooseCat;
+        if (chosen === curCatNo && !isCustom) {
+          if (onBack) onBack(); else closeModal();
+          return;
+        }
+        // If user picks the exact Auto default Cat. No., cleanly clear override back to '' (Auto)!
+        applySku(chosen === mod.autoCatNo ? '' : chosen);
+      }));
+    };
+
+    document.getElementById('mClose').onclick = document.getElementById('mCancel').onclick = closeModal;
+    document.getElementById('skpBack')?.addEventListener('click', () => onBack && onBack());
+    document.getElementById('skpResetAuto')?.addEventListener('click', () => applySku(''));
+    const srch = document.getElementById('skpSearch');
+    srch.addEventListener('input', e => { query = e.target.value; renderPickerList(); });
+    document.getElementById('skpAllFinishes').addEventListener('change', e => { sameSeriesOnly = !e.target.checked; renderPickerList(); });
+    renderPickerList();
+    setTimeout(() => srch.focus(), 30);
+  }
+
+  function openBulkSwapModal({ defaultBoard = '' } = {}) {
+    const st = UI.data.state;
+    const der = UI.data.derived;
+    const allItems = st.legrandCatalog?.catalogItems || [];
+    const seriesList = (st.legrandCatalog?.seriesOptions || []).map(s => s.name);
+    const areaCodes = Object.keys(st.lists.rooms || {}).sort();
+    const activeBoards = st.places.filter(p => p.status === 'Active' && (p.kind === 'Switchboard' || p.kind === 'Remote Socket Box')).sort((a, b) => a.name.localeCompare(b.name));
+
+    let scopeType = 'all';
+    let scopeValue = '';
+    let matchRole = 'switch';
+    let matchValue = 'Dimmer';
+    let targetSeries = st.legrandCatalog?.defaults?.tier1Series || seriesList[0] || '';
+    let targetCatNo = '';
+
+    const countDevicesByRole = (role) => {
+      const counts = {};
+      if (role === 'switch') {
+        for (const pt of st.plan) {
+          if (pt.status !== 'Active') continue;
+          const pc = der.planCalc[pt.pointName];
+          if (pc && pc.resolvedSwBoard && (pc.baseSwM || 0) > 0 && pc.switchDevice) {
+            counts[pc.switchDevice] = (counts[pc.switchDevice] || 0) + 1;
+          }
+        }
+      } else if (role === 'socket') {
+        for (const pt of st.plan) {
+          if (pt.status !== 'Active') continue;
+          const pc = der.planCalc[pt.pointName];
+          if (pc && pc.resolvedSockBox && (pc.baseSockM || 0) > 0 && pc.socketDevice) {
+            counts[pc.socketDevice] = (counts[pc.socketDevice] || 0) + 1;
+          }
+        }
+      } else {
+        for (const ct of st.controls) {
+          if (ct.status !== 'Active') continue;
+          if (ct.action) counts[ct.action] = (counts[ct.action] || 0) + 1;
+        }
+      }
+      return Object.entries(counts).sort((a, b) => b[1] - a[1]);
+    };
+
+    openModal(`
+      <div class="px-4 py-3 border-b border-[var(--border)] flex items-center justify-between shrink-0">
+        <div>
+          <div class="font-bold text-sm">⇄ Bulk Legrand SKU Swap (v7.4)</div>
+          <div class="text-[11px] text-[var(--muted)]">Swap matching devices across rooms, floors, or the entire apartment with live ₹ &amp; plate-fit preview</div>
+        </div>
+        <button id="mClose" class="btn-ghost text-xs">✕</button>
+      </div>
+      <div class="p-4 overflow-y-auto space-y-3 text-xs">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <label class="space-y-1"><span class="text-[var(--muted)] font-medium">1. Scope</span>
+            <select id="bsScopeType" class="inp w-full">
+              <option value="all">All Active Boards</option>
+              <option value="floor">Specific Floor (Floor 24 / Floor 25)</option>
+              <option value="area">Specific Room / Area</option>
+              <option value="board">Specific Board</option>
+              <option value="series">Specific Board Series</option>
+            </select>
+          </label>
+          <label id="bsScopeValWrap" class="hidden space-y-1"><span class="text-[var(--muted)] font-medium">Scope Target</span>
+            <select id="bsScopeVal" class="inp w-full font-mono"></select>
+          </label>
+
+          <label class="space-y-1"><span class="text-[var(--muted)] font-medium">2. Module Role</span>
+            <select id="bsRole" class="inp w-full">
+              <option value="switch">Switches / Dimmers / Regulators (Plan!AL)</option>
+              <option value="socket">Sockets / USB Outlets (Plan!AM)</option>
+              <option value="control">Extra Controls (Controls!Y)</option>
+            </select>
+          </label>
+          <label class="space-y-1"><span class="text-[var(--muted)] font-medium">3. Match Device Type</span>
+            <select id="bsMatchVal" class="inp w-full"></select>
+          </label>
+
+          <label class="space-y-1"><span class="text-[var(--muted)] font-medium">4. Target Legrand Series</span>
+            <select id="bsSeries" class="inp w-full">
+              ${seriesList.map(sn => `<option value="${escAttr(sn)}" ${sn === targetSeries ? 'selected' : ''}>${esc(sn)}</option>`).join('')}
+            </select>
+          </label>
+          <label class="space-y-1"><span class="text-[var(--muted)] font-medium">5. Replacement Legrand SKU</span>
+            <select id="bsTargetSku" class="inp w-full font-mono text-xs"></select>
+          </label>
+        </div>
+
+        <!-- Live Dry-Run Preview -->
+        <div id="bsPreview" class="card2 rounded-xl p-3 space-y-2"></div>
+      </div>
+      <div class="px-4 py-3 border-t border-[var(--border)] flex items-center justify-between shrink-0">
+        <span class="text-[11px] text-[var(--muted)]">Only swaps boards matching the target SKU's Legrand Series (safe!)</span>
+        <div class="flex gap-2">
+          <button id="mCancel" class="btn text-xs">Cancel</button>
+          <button id="bsApplyBtn" class="btn-primary text-xs">Apply Bulk Swap</button>
+        </div>
+      </div>
+    `, 'max-w-2xl');
+
+    const scopeTypeSel = document.getElementById('bsScopeType');
+    const scopeValWrap = document.getElementById('bsScopeValWrap');
+    const scopeValSel = document.getElementById('bsScopeVal');
+    const roleSel = document.getElementById('bsRole');
+    const matchSel = document.getElementById('bsMatchVal');
+    const seriesSel = document.getElementById('bsSeries');
+    const skuSel = document.getElementById('bsTargetSku');
+    const prevEl = document.getElementById('bsPreview');
+    const applyBtn = document.getElementById('bsApplyBtn');
+
+    const refreshScopeVal = () => {
+      scopeType = scopeTypeSel.value;
+      scopeValWrap.classList.toggle('hidden', scopeType === 'all');
+      if (scopeType === 'all') { scopeValue = ''; return; }
+      if (scopeType === 'floor') {
+        scopeValSel.innerHTML = ['Floor 24', 'Floor 25'].map(f => `<option value="${f}">${f}</option>`).join('');
+      } else if (scopeType === 'area') {
+        scopeValSel.innerHTML = areaCodes.map(a => `<option value="${escAttr(a)}">${esc(a)} — ${esc(st.lists.rooms[a]?.name || '')}</option>`).join('');
+      } else if (scopeType === 'board') {
+        scopeValSel.innerHTML = activeBoards.map(b => `<option value="${escAttr(b.name)}" ${b.name === defaultBoard ? 'selected' : ''}>${esc(b.name)}</option>`).join('');
+      } else if (scopeType === 'series') {
+        scopeValSel.innerHTML = seriesList.map(sn => `<option value="${escAttr(sn)}">${esc(sn)}</option>`).join('');
+      }
+      scopeValue = scopeValSel.value;
+    };
+
+    const refreshMatchOptions = () => {
+      matchRole = roleSel.value;
+      const list = countDevicesByRole(matchRole);
+      matchSel.innerHTML = list.map(([dev, cnt]) => `<option value="${escAttr(dev)}">${esc(dev)} (${cnt} active)</option>`).join('');
+      if (list.some(([d]) => d === matchValue)) matchSel.value = matchValue;
+      else matchValue = list[0]?.[0] || '';
+    };
+
+    const refreshTargetSkus = () => {
+      targetSeries = seriesSel.value;
+      const matching = allItems.filter(x => x.series === targetSeries);
+      // Sort relevant group items to top
+      const prefGrp = guessPickerGroupForModule({ device: matchValue }, matchRole);
+      const sorted = [...matching].sort((a, b) => {
+        const am = a.pickerGroup === prefGrp ? 0 : 1;
+        const bm = b.pickerGroup === prefGrp ? 0 : 1;
+        if (am !== bm) return am - bm;
+        return (a.mods - b.mods) || (a.netPrice - b.netPrice);
+      });
+      skuSel.innerHTML = `
+        <option value="">↺ Reset matching modules back to Auto Default</option>
+        ${sorted.map(x => `<option value="${escAttr(x.catNo)}">${esc(x.catNo)} · ${x.mods}M · ${fmtRs(x.netPrice)} — ${esc(x.desc.slice(0, 62))}</option>`).join('')}
+      `;
+      // Pre-select first non-default interesting option if available (e.g. Rotary 2M for Dimmer)
+      const prefHit = sorted.find(x => x.pickerGroup === prefGrp && !x.isDefault) || sorted[0];
+      targetCatNo = prefHit ? prefHit.catNo : '';
+      skuSel.value = targetCatNo;
+    };
+
+    const refreshPreview = () => {
+      if (!window.KT7Engine) {
+        prevEl.innerHTML = `<div class="text-[var(--muted)]">Preview ready — click Apply Bulk Swap to execute.</div>`;
+        return;
+      }
+      const E = window.KT7Engine;
+      const sim = E.deepClone(st);
+      try {
+        const res = E.dispatchMutation(st, sim, 'bulk_swap_sku', {
+          targetCatNo, scopeType, scopeValue, matchRole, matchValue, allowCrossSeries: false,
+        });
+        const simDer = E.computeDerived(sim, st);
+        const del = simDer.delta || { mechanismsCost: 0, platesCost: 0, grandTotalCost: 0 };
+        const plateJumps = [];
+        for (const bn of (res.boardsTouched || [])) {
+          const b1 = der.placesDerived[bn], b2 = simDer.placesDerived[bn];
+          if (b1 && b2 && (b1.recPlateM !== b2.recPlateM || b2.alerts.some(a => a.level === 'error'))) {
+            const ovErr = b2.alerts.find(a => a.level === 'error');
+            plateJumps.push(`${bn}: ${b1.usedM}M/${b1.recPlateM}M → ${b2.usedM}M/${b2.recPlateM}M${ovErr ? ' 🔴' : ''}`);
+          }
+        }
+        applyBtn.disabled = res.updatedCount === 0;
+        if (res.updatedCount === 0) {
+          prevEl.innerHTML = `<div class="text-[var(--muted)]">0 modules would change for this combination (already using this SKU, or no matching boards in <strong>${esc(targetSeries)}</strong>).</div>`;
+          return;
+        }
+        const netTotal = (del.mechanismsCost || 0) + (del.platesCost || 0);
+        prevEl.innerHTML = `
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="font-semibold">Live Dry-Run Preview: <strong class="text-blue-400 font-mono">${res.updatedCount}</strong> module(s) across <strong class="font-mono">${res.boardsTouched.length}</strong> board(s)</span>
+            <span class="font-mono font-bold text-sm ${netTotal < 0 ? 'text-emerald-400' : netTotal > 0 ? 'text-amber-400' : ''}">${fmtDeltaRs(netTotal)} net</span>
+          </div>
+          <div class="grid grid-cols-3 gap-2 font-mono tnum text-[11px]">
+            <div class="card rounded-lg p-2"><div class="text-[var(--muted)] text-[10px]">Mechanisms Δ</div><div class="font-bold ${del.mechanismsCost < 0 ? 'text-emerald-400' : del.mechanismsCost > 0 ? 'text-amber-400' : ''}">${fmtDeltaRs(del.mechanismsCost)}</div></div>
+            <div class="card rounded-lg p-2"><div class="text-[var(--muted)] text-[10px]">Plates + GI Δ</div><div class="font-bold ${del.platesCost < 0 ? 'text-emerald-400' : del.platesCost > 0 ? 'text-amber-400' : ''}">${fmtDeltaRs(del.platesCost)}</div></div>
+            <div class="card rounded-lg p-2"><div class="text-[var(--muted)] text-[10px]">Plate Jumps</div><div class="font-bold ${plateJumps.length ? 'text-amber-400' : 'text-emerald-400'}">${plateJumps.length} board(s)</div></div>
+          </div>
+          ${plateJumps.length ? `<div class="text-[11px] text-amber-400 font-mono">Plate size changes: ${esc(plateJumps.slice(0, 6).join(' · '))}${plateJumps.length > 6 ? ` (+${plateJumps.length - 6} more)` : ''}</div>` : `<div class="text-[11px] text-emerald-400">✓ Zero plate size jumps — every affected board stays on its existing plate!</div>`}
+        `;
+      } catch (err) {
+        applyBtn.disabled = true;
+        prevEl.innerHTML = `<div class="text-red-400">${esc(err.message)}</div>`;
+      }
+    };
+
+    scopeTypeSel.addEventListener('change', () => { refreshScopeVal(); refreshPreview(); });
+    scopeValSel.addEventListener('change', () => { scopeValue = scopeValSel.value; refreshPreview(); });
+    roleSel.addEventListener('change', () => { refreshMatchOptions(); refreshTargetSkus(); refreshPreview(); });
+    matchSel.addEventListener('change', () => { matchValue = matchSel.value; refreshTargetSkus(); refreshPreview(); });
+    seriesSel.addEventListener('change', () => { refreshTargetSkus(); refreshPreview(); });
+    skuSel.addEventListener('change', () => { targetCatNo = skuSel.value; refreshPreview(); });
+
+    document.getElementById('mClose').onclick = document.getElementById('mCancel').onclick = closeModal;
+    applyBtn.addEventListener('click', async () => {
+      const res = await mutate('bulk_swap_sku', {
+        targetCatNo, scopeType, scopeValue, matchRole, matchValue, allowCrossSeries: false,
+      }, targetCatNo ? `Bulk swapped ${matchValue} → ${targetCatNo}` : `Reset ${matchValue} to Auto`);
+      if (res) showToast(`✓ Updated ${res.updatedCount} module(s) across ${res.boardsTouched.length} board(s)`, 'ok');
+      closeModal();
+    });
+
+    refreshScopeVal();
+    refreshMatchOptions();
+    refreshTargetSkus();
+    refreshPreview();
   }
 
   function openSplitBoardModal(boardName) {
