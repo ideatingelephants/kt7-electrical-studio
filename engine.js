@@ -1368,7 +1368,7 @@
     for (const p of state.plan) if (p.sharedNEFrom === oldName) p.sharedNEFrom = newName;
   }
 
-  function mutCreateCircuit(state, originDb, endBoard, supplyClass, label, routeGroup = '', estTrunkM = 5.0, phase = 'TBD', addHop = true, hopFrom = null) {
+  function mutCreateCircuit(state, originDb, endBoard, supplyClass, label, routeGroup = '', estTrunkM = 5.0, phase = 'TBD', addHop = true, hopFrom = null, opts = {}) {
     const sc = state.lists.supplyClasses[supplyClass];
     if (!sc) throw new Error(`Unknown supply class '${supplyClass}'.`);
     const way = _nextDbWay(state, originDb);
@@ -1381,10 +1381,15 @@
     const estMm = Math.round(Math.max(0, Number(estTrunkM) || 0) * 1000);
     const newCkt = {
       row: null, id: cid, way, originDb, endBoard, supplyClass, phase: phase || 'TBD',
-      wireOverride: null, earthOverride: null, protOverride: '', ratingOverride: null,
+      wireOverride: opts.wireOverride ?? null,
+      earthOverride: opts.earthOverride ?? null,
+      protOverride: opts.protOverride || '',
+      ratingOverride: opts.ratingOverride ?? null,
       trunkMode: 'Main Trunk (1-Phase: Live + Neutral + Earth)', estTrunkMm: estMm,
-      parentCircuit: '', status: 'Active', notes: `Created in KT7 Studio (${way})`,
-      routeGroup: grp, realisticOverride: null,
+      parentCircuit: '', status: 'Active',
+      notes: String(opts.notes || '').trim() || `Created in KT7 Studio (${way})`,
+      routeGroup: grp,
+      realisticOverride: opts.realisticOverride ?? null,
     };
     state.circuits.push(newCkt);
     if (addHop) {
@@ -1677,7 +1682,7 @@
     return { point: pt, remoteBox: existing };
   }
 
-  function mutSplitBoard(state, parentBoard, newSuffix, mode, hopM, movePointNames, newCircuitSupplyClass = 'Power — Mains (P)', newCircuitLabel = '', newCircuitRouteGroup = '') {
+  function mutSplitBoard(state, parentBoard, newSuffix, mode, hopM, movePointNames, newCircuitSupplyClass = 'Power — Mains (P)', newCircuitLabel = '', newCircuitRouteGroup = '', opts = {}) {
     const parent = state.places.find(p => p.name.toLowerCase() === String(parentBoard || '').toLowerCase() && p.status !== 'Removed');
     if (!parent) throw new Error(`Board '${parentBoard}' not found.`);
     if (!movePointNames || !movePointNames.length) throw new Error('Select at least one point to move to the new board.');
@@ -1694,6 +1699,8 @@
     const originDb = parentCkts[0]?.originDb || state.lists.rooms[parent.area]?.defaultDb || 'DB1';
     let createdCircuit = null;
     const hopMm = Math.round(Math.max(0, Number(hopM) || 0) * 1000);
+    const hop2Mm = Math.round(Math.max(0, Number(opts.hop2M ?? 2.0)) * 1000);
+    const cgOv = String(opts.conduitGroupOverride || '').trim();
 
     const rehome = (pt, targetBoard) => {
       const oldPn = pt.pointName;
@@ -1706,8 +1713,15 @@
 
     if (mode === 'new-circuit') {
       const lbl = newCircuitLabel || `${newBoard.name} Dedicated`;
-      const grp = newCircuitRouteGroup || `${originDb} · ${newBoard.name}`;
-      createdCircuit = mutCreateCircuit(state, originDb, newBoard.name, newCircuitSupplyClass, lbl, grp, hopM, 'TBD', true, originDb);
+      const grp = String(newCircuitRouteGroup || cgOv || '').trim() || `${originDb} · ${newBoard.name}`;
+      createdCircuit = mutCreateCircuit(state, originDb, newBoard.name, newCircuitSupplyClass, lbl, grp, hopM, opts.newCircuitPhase || 'TBD', true, originDb, {
+        wireOverride: opts.newCircuitWireOverride ?? null,
+        earthOverride: opts.newCircuitEarthOverride ?? null,
+        protOverride: opts.newCircuitProtOverride || '',
+        ratingOverride: opts.newCircuitRatingOverride ?? null,
+        realisticOverride: opts.newCircuitRealisticOverride ?? null,
+        notes: opts.newCircuitNotes || '',
+      });
       for (const pt of movedPts) {
         rehome(pt, newBoard.name);
         pt.circuitId = createdCircuit.id;
@@ -1718,32 +1732,91 @@
       for (const cid of affectedCids) {
         const ckt = state.circuits.find(c => c.id === cid);
         if (!ckt) continue;
-        const grp = ckt.routeGroup || `${originDb} · ${parent.name}`;
-        if (!ckt.routeGroup) ckt.routeGroup = grp;
+        const parentStillUses = state.plan.some(p => p.status !== 'Removed' && p.circuitId === cid && (p.board === parent.name || p.remoteBox === parent.name));
         const existingHops = state.trunkHops.filter(h => h.circuitId === cid && h.status !== 'Removed').sort((a, b) => a.hopNum - b.hopNum);
-        let nextNum;
-        if (!existingHops.length) {
+
+        if ((mode === 'direct' || mode === 'y-branch') && !parentStillUses) {
+          const grp = cgOv || ckt.routeGroup || `${ckt.originDb} · ${newBoard.name}`;
+          ckt.endBoard = newBoard.name;
+          ckt.estTrunkMm = hopMm;
+          ckt.routeGroup = grp;
+          for (const h of existingHops) h.status = 'Removed';
           state.trunkHops.push({
-            row: null, circuitId: cid, hopNum: 1, fromPlace: ckt.originDb, toPlace: parent.name,
-            lengthMm: ckt.estTrunkMm || 5000, wireOverride: null, earthOverride: null, status: 'Active',
-            conduitGroup: grp, hopNotes: `${ckt.originDb} to ${parent.name}`,
+            row: null, circuitId: cid, hopNum: 1, fromPlace: ckt.originDb, toPlace: newBoard.name,
+            lengthMm: hopMm, wireOverride: null, earthOverride: null, status: 'Active',
+            conduitGroup: grp, hopNotes: `${ckt.originDb} direct to ${newBoard.name}`,
           });
-          nextNum = 2;
-        } else {
-          nextNum = Math.max(...existingHops.map(h => h.hopNum)) + 1;
+          continue;
         }
-        const fromPlace = mode === 'chain' ? parent.name : ckt.originDb;
-        state.trunkHops.push({
-          row: null, circuitId: cid, hopNum: nextNum, fromPlace, toPlace: newBoard.name,
-          lengthMm: hopMm, wireOverride: null, earthOverride: null, status: 'Active',
-          conduitGroup: grp, hopNotes: `${fromPlace} to ${newBoard.name}`,
-        });
+
+        const parentGrp = ckt.routeGroup || `${ckt.originDb} · ${parent.name}`;
+        if (!ckt.routeGroup) ckt.routeGroup = parentGrp;
+        const hopGrp = cgOv || parentGrp;
+
+        if (mode === 'chain-before') {
+          if (!existingHops.length) {
+            state.trunkHops.push({
+              row: null, circuitId: cid, hopNum: 1, fromPlace: ckt.originDb, toPlace: newBoard.name,
+              lengthMm: hopMm, wireOverride: null, earthOverride: null, status: 'Active',
+              conduitGroup: hopGrp, hopNotes: `${ckt.originDb} to ${newBoard.name}`,
+            });
+            state.trunkHops.push({
+              row: null, circuitId: cid, hopNum: 2, fromPlace: newBoard.name, toPlace: parent.name,
+              lengthMm: hop2Mm, wireOverride: null, earthOverride: null, status: 'Active',
+              conduitGroup: parentGrp, hopNotes: `${newBoard.name} to ${parent.name}`,
+            });
+          } else {
+            const inHop = existingHops.find(h => h.toPlace === parent.name);
+            if (inHop) {
+              const origFrom = inHop.fromPlace;
+              inHop.toPlace = newBoard.name;
+              inHop.lengthMm = hopMm;
+              inHop.conduitGroup = hopGrp;
+              inHop.hopNotes = `${origFrom} to ${newBoard.name}`;
+              const insertPos = existingHops.indexOf(inHop) + 1;
+              const newLeg = {
+                row: null, circuitId: cid, hopNum: 0, fromPlace: newBoard.name, toPlace: parent.name,
+                lengthMm: hop2Mm, wireOverride: null, earthOverride: null, status: 'Active',
+                conduitGroup: parentGrp, hopNotes: `${newBoard.name} to ${parent.name}`,
+              };
+              state.trunkHops.push(newLeg);
+              const reordered = [...existingHops.slice(0, insertPos), newLeg, ...existingHops.slice(insertPos)];
+              reordered.forEach((hh, idxH) => { hh.hopNum = idxH + 1; });
+            } else {
+              const nextNum = Math.max(...existingHops.map(h => h.hopNum)) + 1;
+              state.trunkHops.push({
+                row: null, circuitId: cid, hopNum: nextNum, fromPlace: ckt.originDb, toPlace: newBoard.name,
+                lengthMm: hopMm, wireOverride: null, earthOverride: null, status: 'Active',
+                conduitGroup: hopGrp, hopNotes: `${ckt.originDb} to ${newBoard.name}`,
+              });
+            }
+          }
+        } else {
+          let nextNum;
+          if (!existingHops.length) {
+            state.trunkHops.push({
+              row: null, circuitId: cid, hopNum: 1, fromPlace: ckt.originDb, toPlace: parent.name,
+              lengthMm: ckt.estTrunkMm || 5000, wireOverride: null, earthOverride: null, status: 'Active',
+              conduitGroup: parentGrp, hopNotes: `${ckt.originDb} to ${parent.name}`,
+            });
+            nextNum = 2;
+          } else {
+            nextNum = Math.max(...existingHops.map(h => h.hopNum)) + 1;
+          }
+          const fromPlace = mode === 'chain' ? parent.name : ckt.originDb;
+          state.trunkHops.push({
+            row: null, circuitId: cid, hopNum: nextNum, fromPlace, toPlace: newBoard.name,
+            lengthMm: hopMm, wireOverride: null, earthOverride: null, status: 'Active',
+            conduitGroup: hopGrp, hopNotes: `${fromPlace} to ${newBoard.name}`,
+          });
+          if (mode === 'chain' && ckt.endBoard === parent.name) ckt.endBoard = newBoard.name;
+        }
       }
     }
     return { newBoard, movedPoints: movedPts.map(p => p.pointName), createdCircuit };
   }
 
-  function mutChangeModuleSupply(state, pointName, targetSupplyClass, createNewIfMissing = true, forceNewCircuit = false) {
+  function mutChangeModuleSupply(state, pointName, targetSupplyClass, createNewIfMissing = true, forceNewCircuit = false, newCircuitDetails = null) {
     const pt = state.plan.find(p => p.pointName.toLowerCase() === String(pointName || '').toLowerCase() && p.status !== 'Removed');
     if (!pt) throw new Error(`Point '${pointName}' not found.`);
     if (!state.lists.supplyClasses[targetSupplyClass]) throw new Error(`Unknown supply class '${targetSupplyClass}'.`);
@@ -1760,17 +1833,54 @@
       if (!createNewIfMissing) throw new Error(`No existing '${targetSupplyClass}' circuit on ${pt.board}.`);
     }
 
-    const originDb = curCkt ? curCkt.originDb : 'DB1';
-    const grp = (curCkt && curCkt.routeGroup) || `${originDb} · ${pt.board}`;
+    const det = newCircuitDetails || {};
+    const originDb = String(det.originDb || '').trim() || (curCkt ? curCkt.originDb : 'DB1');
+    const grp = String(det.routeGroup || '').trim() || (curCkt && curCkt.routeGroup) || `${originDb} · ${pt.board}`;
     const curHops = curCkt ? state.trunkHops.filter(h => h.circuitId === curCkt.id && h.status !== 'Removed') : [];
-    const estM = curHops.length
-      ? roundN(curHops.reduce((s, h) => s + (h.lengthMm || 0), 0) / 1000, 2)
-      : (curCkt && curCkt.estTrunkMm ? roundN(curCkt.estTrunkMm / 1000, 2) : 5.0);
+    const estM = (det.estTrunkM !== null && det.estTrunkM !== undefined && String(det.estTrunkM).trim() !== '')
+      ? Math.max(0, Number(det.estTrunkM))
+      : (curHops.length
+        ? roundN(curHops.reduce((s, h) => s + (h.lengthMm || 0), 0) / 1000, 2)
+        : (curCkt && curCkt.estTrunkMm ? roundN(curCkt.estTrunkMm / 1000, 2) : 5.0));
     const tok = state.lists.supplyClasses[targetSupplyClass].token;
-    const lbl = forceNewCircuit ? `${pt.pointName} Dedicated ${tok}` : `${pt.board} ${tok}`;
-    const newCkt = mutCreateCircuit(state, originDb, pt.board, targetSupplyClass, lbl, grp, estM, 'TBD', true, originDb);
+    const lbl = String(det.label || '').trim() || (forceNewCircuit ? `${pt.pointName} Dedicated ${tok}` : `${pt.board} ${tok}`);
+    const newCkt = mutCreateCircuit(state, originDb, pt.board, targetSupplyClass, lbl, grp, estM, det.phase || 'TBD', true, originDb, {
+      wireOverride: det.wireOverride ?? null,
+      earthOverride: det.earthOverride ?? null,
+      protOverride: det.protOverride || '',
+      ratingOverride: det.ratingOverride ?? null,
+      realisticOverride: det.realisticOverride ?? null,
+      notes: det.notes || '',
+    });
     pt.circuitId = newCkt.id;
     return { point: pt, circuit: newCkt, created: true, reused: false, forcedNew: forceNewCircuit };
+  }
+
+  function mutReplaceCircuitHops(state, circuitKey, hopsList = []) {
+    const ckt = _findCircuit(state, circuitKey);
+    if (!ckt) throw new Error(`Circuit '${circuitKey}' not found.`);
+    const existing = state.trunkHops.filter(h => h.circuitId === ckt.id && h.status !== 'Removed').sort((a, b) => a.hopNum - b.hopNum);
+    const cleanHops = (hopsList || []).filter(h => String(h.fromPlace || '').trim() && String(h.toPlace || '').trim());
+    cleanHops.forEach((spec, idx) => {
+      const hnum = idx + 1;
+      const fp = String(spec.fromPlace).trim(), tp = String(spec.toPlace).trim();
+      const lenMm = Math.round(Math.max(0, Number(spec.lengthM) || 0) * 1000);
+      const cg = String(spec.conduitGroup || '').trim() || ckt.routeGroup || `${ckt.originDb} · ${ckt.endBoard}`;
+      const hn = String(spec.hopNotes || '').trim() || `${fp} to ${tp}`;
+      if (idx < existing.length) {
+        const eh = existing[idx];
+        eh.hopNum = hnum; eh.fromPlace = fp; eh.toPlace = tp; eh.lengthMm = lenMm;
+        eh.conduitGroup = cg; eh.hopNotes = hn; eh.status = 'Active';
+      } else {
+        state.trunkHops.push({
+          row: null, circuitId: ckt.id, hopNum: hnum, fromPlace: fp, toPlace: tp, lengthMm: lenMm,
+          wireOverride: null, earthOverride: null, status: 'Active', conduitGroup: cg, hopNotes: hn,
+        });
+      }
+    });
+    for (let i = cleanHops.length; i < existing.length; i++) existing[i].status = 'Removed';
+    if (cleanHops.length) ckt.endBoard = String(cleanHops[cleanHops.length - 1].toPlace).trim();
+    return { way: ckt.way, activeHops: cleanHops.length };
   }
 
   function mutUpdateBoardSlots(state, boardName, orderedRefs) {
@@ -2043,10 +2153,21 @@
     }
     if (action === 'update_circuit') return mutUpdateCircuit(st, p.circuitKey, p.patch);
     if (action === 'rename_circuit') return mutRenameCircuit(st, p.circuitKey, p.newId);
-    if (action === 'create_circuit') return mutCreateCircuit(st, p.originDb, p.endBoard, p.supplyClass, p.label, p.routeGroup || '', p.estTrunkM ?? 5.0, p.phase || 'TBD', p.addHop ?? true);
-    if (action === 'split_board') return mutSplitBoard(st, p.parentBoard, p.newSuffix, p.mode, p.hopM, p.movePointNames, p.newCircuitSupplyClass || 'Power — Mains (P)', p.newCircuitLabel || '', p.newCircuitRouteGroup || '');
+    if (action === 'create_circuit') return mutCreateCircuit(st, p.originDb, p.endBoard, p.supplyClass, p.label, p.routeGroup || '', p.estTrunkM ?? 5.0, p.phase || 'TBD', p.addHop ?? true, p.hopFrom || null, {
+      wireOverride: p.wireOverride ?? null, earthOverride: p.earthOverride ?? null,
+      protOverride: p.protOverride || '', ratingOverride: p.ratingOverride ?? null,
+      realisticOverride: p.realisticOverride ?? null, notes: p.notes || '',
+    });
+    if (action === 'split_board') return mutSplitBoard(st, p.parentBoard, p.newSuffix, p.mode, p.hopM, p.movePointNames, p.newCircuitSupplyClass || 'Power — Mains (P)', p.newCircuitLabel || '', p.newCircuitRouteGroup || '', {
+      hop2M: p.hop2M ?? null, conduitGroupOverride: p.conduitGroupOverride || '',
+      newCircuitPhase: p.newCircuitPhase || 'TBD', newCircuitWireOverride: p.newCircuitWireOverride ?? null,
+      newCircuitEarthOverride: p.newCircuitEarthOverride ?? null, newCircuitProtOverride: p.newCircuitProtOverride || '',
+      newCircuitRatingOverride: p.newCircuitRatingOverride ?? null, newCircuitRealisticOverride: p.newCircuitRealisticOverride ?? null,
+      newCircuitNotes: p.newCircuitNotes || '',
+    });
     if (action === 'make_socket_remote') return mutMakeSocketRemote(st, p.pointName, p.targetBoxName, p.distM ?? 1.0, p.switchAtSB ?? true, p.feedFrom || '');
-    if (action === 'change_module_supply') return mutChangeModuleSupply(st, p.pointName, p.targetSupplyClass, p.createNewIfMissing ?? true, Boolean(p.forceNewCircuit));
+    if (action === 'change_module_supply') return mutChangeModuleSupply(st, p.pointName, p.targetSupplyClass, p.createNewIfMissing ?? true, Boolean(p.forceNewCircuit), p.newCircuitDetails || null);
+    if (action === 'replace_circuit_hops') return mutReplaceCircuitHops(st, p.circuitKey, p.hops || []);
     if (action === 'add_board') return mutAddBoard(st, p.area, p.suffix, p.kind || 'Switchboard', p.desc || '', p.heightMm ?? 1200, p.plateOverride ?? null, p.notes || '', p.seriesOverride || '');
     if (action === 'update_board') return mutUpdateBoard(st, p.boardName, p.patch);
     if (action === 'remove_board') return mutRemoveBoard(st, p.boardName);

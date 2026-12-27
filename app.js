@@ -1,13 +1,17 @@
-/* KT7/2402 Electrical Planning Studio (v7.3) — Clean Interactive Frontend */
+/* KT7/2402 Electrical Planning Studio (v7.4) — Clean Interactive Frontend */
 (() => {
   const UI = {
-    tab: 'routes',         // 'routes' | 'plates' | 'phases' | 'boq'
+    tab: 'routes',         // 'routes' | 'circuits' | 'plates' | 'phases' | 'boq'
     floorFilter: 'Floor 24',
     dbFilter: 'ALL',
     routeOnlyUnreviewed: false,
     routeSearch: '',
     selectedRouteKey: null,
     editingRouteTitle: false,
+    cktDbFilter: 'ALL',
+    cktSupplyFilter: 'ALL',
+    cktQuickFilter: 'ALL', // 'ALL' | 'ALERTS' | 'EST_ONLY' | 'EMPTY'
+    cktSearch: '',
     plateFloor: 'ALL',
     plateQuickFilter: 'ALL', // 'ALL' | 'ZERO_SPARE' | 'INV_MAINS' | 'ALERTS'
     plateSearch: '',
@@ -19,7 +23,7 @@
     aiOpen: false,          // Collapsed by default so workbenches get full width
     aiInteractionId: null,
     aiMessages: [
-      { role: 'bot', text: 'Ready! Loaded with your full live v7.3 AI_Skills rules, Legrand Series catalog, and 17 tools connected to your local staged draft. Ask me to split boards, rename circuits, isolate a dedicated circuit, switch board series finishes, edit distances, or balance R/Y/B phases.' }
+      { role: 'bot', text: 'Ready! Loaded with your full live v7.4 AI_Skills rules, 726-SKU Legrand Catalog, and 20 tools connected to your local staged draft. Ask me to swap Legrand SKUs, bulk-swap dimmers/USB chargers, split boards, rename circuits, isolate a dedicated circuit, switch board finishes, edit distances, or balance R/Y/B phases.' }
     ],
     aiBusy: false,
     data: null,
@@ -296,10 +300,11 @@
 
     // Tabs
     const tabs = [
-      { id: 'routes', label: 'Routes' },
-      { id: 'plates', label: 'Plates' },
-      { id: 'phases', label: 'Phases' },
-      { id: 'boq',    label: 'BoQ & Push', badge: diff.totalChanges },
+      { id: 'routes',   label: 'Routes' },
+      { id: 'circuits', label: 'Circuits' },
+      { id: 'plates',   label: 'Boards' },
+      { id: 'phases',   label: 'Phases' },
+      { id: 'boq',      label: 'BoQ & Push', badge: diff.totalChanges },
     ];
     document.getElementById('mainTabs').innerHTML = tabs.map(tb => `
       <button data-tab="${tb.id}" class="main-tab-btn px-3 py-1 rounded-md text-xs font-medium cursor-pointer transition flex items-center gap-1.5 whitespace-nowrap ${
@@ -877,21 +882,25 @@
         `;
       };
 
+      const hopEditWay = (sbWays.find(c => cids.has(c.id)) || sbWays[0])?.way || '';
       return `
         <div class="flex items-start gap-2 shrink-0">
-          <!-- Incoming Trunk Connector -->
+          <!-- Incoming Trunk Cable Run Connector -->
           <div class="shrink-0 flex flex-col items-center pt-5 px-0.5">
-            <div class="text-[10px] font-mono text-[var(--muted)] mb-0.5 max-w-[90px] truncate">${esc(hopFrom)} →</div>
+            <div class="text-[10px] font-mono text-[var(--muted)] mb-0.5 max-w-[92px] truncate" title="Cable runs from ${escAttr(hopFrom)} to ${escAttr(bn)}">${esc(hopFrom)} →</div>
             <div class="flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border ${isHopVerified ? 'border-blue-500/80 bg-[var(--surface)]' : 'border-dashed border-[var(--border)] bg-[var(--surface)]'}">
               <input type="number" step="0.1" min="0" value="${hopLenM}" data-hop-from="${escAttr(hopFrom)}" data-hop-to="${escAttr(bn)}"
-                class="trunk-hop-inp w-11 font-mono tnum text-center bg-transparent font-semibold text-xs outline-none" title="${isHopVerified ? 'Verified Trunk_Hops length (m)' : 'Edit to log verified Trunk_Hops (m)'}" />
+                class="trunk-hop-inp w-11 font-mono tnum text-center bg-transparent font-semibold text-xs outline-none" title="${isHopVerified ? `Verified cable run ${hopFrom} → ${bn} (m) · saved in Trunk_Hops` : `Estimated cable run ${hopFrom} → ${bn} (m) · edit to verify`}" />
               <span class="text-[10px] font-mono text-[var(--muted)]">m</span>
             </div>
             <div class="flex items-center w-20 my-1">
               <div class="h-0.5 flex-1 ${isHopVerified ? 'bg-blue-500' : 'border-t border-dashed border-blue-400/70'}"></div>
               <div class="text-blue-500 text-[10px] leading-none">▶</div>
             </div>
-            <div class="text-[9px] font-mono text-[var(--muted)]">${isHopVerified ? 'Trunk_Hops' : 'Est. trunk'}</div>
+            <div class="flex items-center gap-1 text-[9px] font-mono text-[var(--muted)]">
+              <span title="${isHopVerified ? 'Verified segment length saved in Trunk_Hops' : 'Estimated circuit length from Circuits!L'}">${isHopVerified ? 'Cable run' : 'Est. run'}</span>
+              ${hopEditWay ? `<button type="button" data-edit-ckt="${escAttr(hopEditWay)}" class="open-editckt-btn text-blue-400 hover:underline cursor-pointer" title="Edit cable path order, upstream board, or conduit pipe for ${escAttr(hopEditWay)}">✎</button>` : ''}
+            </div>
           </div>
 
           <!-- Switchboard Card -->
@@ -1257,7 +1266,291 @@
   }
 
   // =========================================================================
-  // WORKBENCH 2: VISUAL PLATE SLOT DESIGNER (v7.3 Series Finishes + Multi-Row + Grouped Units)
+  // WORKBENCH 2: MASTER CIRCUITS DIRECTORY, CABLE RUNS & CONDUIT PIPES
+  // =========================================================================
+  function getCircuitHopChain(cktId) {
+    return UI.data.state.trunkHops
+      .filter(h => h.status !== 'Removed' && h.circuitId === cktId)
+      .sort((a, b) => a.hopNum - b.hopNum);
+  }
+
+  function nextDbWayPreview(originDb) {
+    const pat = new RegExp(`^${String(originDb || 'DB1').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-(\\d+)$`, 'i');
+    let maxN = 0;
+    for (const c of (UI.data?.state?.circuits || [])) {
+      const m = pat.exec(c.way || '');
+      if (m) maxN = Math.max(maxN, Number(m[1]));
+    }
+    return `${originDb}-${String(maxN + 1).padStart(2, '0')}`;
+  }
+
+  function getFilteredCircuits() {
+    const st = UI.data.state;
+    const der = UI.data.derived;
+    const q = UI.cktSearch.trim().toLowerCase();
+    return st.circuits.filter(c => {
+      if (c.status === 'Removed') return false;
+      const cd = der.circuitsDerived[c.id];
+      if (!cd) return false;
+      if (UI.cktDbFilter === 'FEEDERS') {
+        if (!cd.isFeeder) return false;
+      } else if (UI.cktDbFilter !== 'ALL') {
+        if (cd.isFeeder || c.originDb !== UI.cktDbFilter) return false;
+      } else {
+        // Default ALL shows final circuits first (Feeders accessible via Feeders pill or search)
+        if (cd.isFeeder && !q) return false;
+      }
+      if (UI.cktSupplyFilter !== 'ALL' && cd.supplyBucket !== UI.cktSupplyFilter) return false;
+      if (UI.cktQuickFilter === 'ALERTS' && !(cd.alerts && cd.alerts.length)) return false;
+      if (UI.cktQuickFilter === 'EST_ONLY' && cd.activeHops > 0) return false;
+      if (UI.cktQuickFilter === 'EMPTY' && (cd.isFeeder || cd.pointsCount > 0)) return false;
+      if (q) {
+        const hay = `${c.way} ${c.id} ${c.originDb} ${c.endBoard} ${c.routeGroup || ''} ${c.supplyClass} ${c.phase} ${c.notes || ''} ${(cd.boardsTouched || []).join(' ')}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }
+
+  function updateCircuitsTableBody() {
+    const st = UI.data.state;
+    const der = UI.data.derived;
+    const tbody = document.getElementById('circuitsTableBody');
+    const countEl = document.getElementById('circuitsCountLbl');
+    if (!tbody) return;
+    const list = getFilteredCircuits();
+    if (countEl) countEl.textContent = `${list.length} circuit${list.length === 1 ? '' : 's'} shown`;
+
+    if (!list.length) {
+      tbody.innerHTML = `<tr><td colspan="10" class="py-8 text-center text-[var(--muted)]">No circuits match your current filter.</td></tr>`;
+      return;
+    }
+
+    const pipeByGrp = new Map(der.conduitGroups.map(cg => [cg.name, cg]));
+    tbody.innerHTML = list.map(c => {
+      const cd = der.circuitsDerived[c.id];
+      const hops = getCircuitHopChain(c.id);
+      const isInv = cd.supplyBucket === 'Inverter';
+      const shortTitle = c.id.includes(' · ') ? c.id.split(' · ').slice(1).join(' · ') : c.id;
+      const cg = c.routeGroup ? pipeByGrp.get(c.routeGroup) : null;
+      const pathText = hops.length
+        ? [hops[0].fromPlace, ...hops.map(h => h.toPlace)].join(' → ')
+        : `${c.originDb} → ${c.endBoard}`;
+      const phCls = c.phase === 'R' ? 'bg-red-500/20 text-red-400'
+        : c.phase === 'Y' ? 'bg-amber-500/20 text-amber-400'
+        : c.phase === 'B' ? 'bg-blue-500/20 text-blue-400'
+        : 'card2 text-[var(--muted)]';
+      const alertHtml = (cd.alerts || []).map(a =>
+        `<span class="px-1.5 py-0.2 rounded text-[10px] ${a.level === 'error' ? 'bg-red-500/20 text-red-400' : 'bg-amber-500/15 text-amber-400'}">${esc(a.msg)}</span>`
+      ).join('');
+
+      let lenCellHtml = '';
+      if (hops.length <= 1) {
+        const curM = hops.length === 1 ? round2((hops[0].lengthMm || 0) / 1000) : round2((c.estTrunkMm || 0) / 1000);
+        const modeTag = hops.length === 1
+          ? `<span class="text-[9px] text-blue-400" title="Verified Trunk_Hops #1 length">hop</span>`
+          : `<span class="text-[9px] text-[var(--muted)]" title="Estimated Circuits!L length — edit or click Path to log verified hops">est</span>`;
+        lenCellHtml = `
+          <div class="flex items-center gap-1">
+            <input type="number" step="0.1" min="0" value="${curM}" data-ct-len="${escAttr(c.way)}" data-ct-has-hop="${hops.length === 1 ? '1' : '0'}"
+              class="ct-len-inp inp w-16 font-mono tnum text-right text-xs py-0.5 px-1.5" />
+            <span class="font-mono text-[10px] text-[var(--muted)]">m</span>
+            ${modeTag}
+          </div>
+        `;
+      } else {
+        lenCellHtml = `
+          <button data-ct-edit="${escAttr(c.way)}" class="ct-edit-btn inline-flex items-center gap-1 px-2 py-0.5 rounded border border-blue-500/40 bg-blue-500/10 text-blue-400 font-mono tnum text-xs hover:bg-blue-500/20 cursor-pointer" title="Click to edit individual hop lengths & board order">
+            <strong>${cd.effectiveTrunkM}m</strong>
+            <span class="text-[10px] opacity-80">(${hops.length} hops)</span>
+          </button>
+        `;
+      }
+
+      return `
+        <tr class="hover:bg-[var(--surface2)]/35 align-top">
+          <td class="py-2 px-3 font-mono font-bold whitespace-nowrap">${esc(c.way)}</td>
+          <td class="py-2 px-2 min-w-[200px]">
+            <div class="font-semibold text-xs leading-snug">${esc(shortTitle)}</div>
+            <div class="flex flex-wrap items-center gap-1 mt-0.5">
+              ${c.routeGroup
+                ? `<span class="px-1.5 py-0.2 rounded card2 font-mono text-[10px] text-[var(--muted)]" title="Conduit / Route Group (Circuits!AF)">${cg ? cg.pipeTag + ' · ' : ''}${esc(c.routeGroup)}${cg ? ` (${cg.recPipe.replace(' PVC HMS', '')})` : ''}</span>`
+                : `<span class="text-[10px] font-mono text-[var(--muted)] opacity-70">Own / ungrouped conduit</span>`}
+              ${alertHtml}
+            </div>
+          </td>
+          <td class="py-2 px-2 min-w-[165px]">
+            <button data-ct-edit="${escAttr(c.way)}" class="ct-edit-btn text-left font-mono text-[11px] hover:text-blue-400 cursor-pointer" title="Click to edit cable path, board order, or conduit pipe">
+              <div class="${hops.length ? 'text-[var(--fg)]' : 'text-[var(--muted)]'}">${esc(pathText)}</div>
+              <div class="text-[10px] text-[var(--muted)]">${hops.length ? `${hops.length} verified leg${hops.length > 1 ? 's' : ''}` : 'Direct est. · click to set hops'}</div>
+            </button>
+          </td>
+          <td class="py-2 px-2 whitespace-nowrap">
+            <span class="px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold ${isInv ? 'bg-emerald-500/15 text-emerald-400' : 'bg-blue-500/15 text-blue-400'}">${isInv ? '⚡ ' : ''}${esc(cd.token || c.supplyClass)}</span>
+          </td>
+          <td class="py-2 px-2 font-mono tnum text-[11px] whitespace-nowrap">
+            <div>${cd.activeWire}mm² <span class="text-[var(--muted)]">/ ${cd.activeEarth}E</span></div>
+            <div class="text-[10px] text-[var(--muted)]">${cd.activeRating}A ${esc(cd.activeProt)}</div>
+          </td>
+          <td class="py-2 px-2 whitespace-nowrap">${lenCellHtml}</td>
+          <td class="py-2 px-2 text-center font-mono tnum">
+            <span class="${!cd.isFeeder && cd.pointsCount === 0 ? 'text-amber-400 font-bold' : ''}">${cd.pointsCount}</span>
+          </td>
+          <td class="py-2 px-2 whitespace-nowrap">
+            <div class="flex items-center gap-1 font-mono tnum text-[11px]">
+              <span class="text-[var(--muted)] w-12 text-right" title="Connected Load (W)">${cd.connectedW}W</span>
+              <span class="text-[var(--muted)]">/</span>
+              <input type="number" step="50" min="0" placeholder="${cd.connectedW}" value="${c.realisticOverride ?? ''}" data-ct-real="${escAttr(c.way)}"
+                class="ct-real-inp inp w-16 font-mono tnum text-right text-[11px] py-0.5 px-1" title="Realistic Peak Load Override (W · blank = inherit Connected)" />
+            </div>
+          </td>
+          <td class="py-2 px-2 text-center">
+            <span class="px-1.5 py-0.5 rounded font-mono text-[10px] font-bold ${phCls}">${esc(c.phase || 'TBD')}</span>
+          </td>
+          <td class="py-2 px-3 whitespace-nowrap text-right">
+            <div class="inline-flex items-center gap-1">
+              <button data-ct-edit="${escAttr(c.way)}" class="ct-edit-btn btn text-[11px] py-0.5 px-2" title="Edit circuit details, cable path hops, and conduit group">⚙ Edit</button>
+              ${!cd.isFeeder ? `<button data-ct-route="${escAttr(c.endBoard)}" data-ct-grp="${escAttr(c.routeGroup || '')}" data-ct-db="${escAttr(c.originDb)}" class="ct-route-btn btn-ghost text-[11px] px-1.5 py-0.5" title="Open in Tab 1 Routes">↗</button>` : ''}
+            </div>
+          </td>
+        </tr>
+      `;
+    }).join('');
+
+    tbody.querySelectorAll('.ct-edit-btn').forEach(b => b.addEventListener('click', () => openEditCircuitModal(b.dataset.ctEdit)));
+    tbody.querySelectorAll('.ct-route-btn').forEach(b => b.addEventListener('click', () => {
+      const grpKey = b.dataset.ctGrp || `${b.dataset.ctDb} · ${b.dataset.ctRoute}`;
+      const target = buildRouteGroups().find(g => g.key === grpKey) || buildRouteGroups().find(g => g.circuits.some(c => c.endBoard === b.dataset.ctRoute));
+      if (target) {
+        UI.tab = 'routes';
+        UI.floorFilter = target.floor;
+        UI.dbFilter = 'ALL';
+        UI.routeOnlyUnreviewed = false;
+        UI.selectedRouteKey = target.key;
+        renderAll();
+      } else {
+        jumpToBoardRoute(b.dataset.ctRoute);
+      }
+    }));
+    tbody.querySelectorAll('.ct-len-inp').forEach(inp => inp.addEventListener('change', async e => {
+      const v = parseFloat(e.target.value);
+      if (isNaN(v) || v < 0) return;
+      const way = e.target.dataset.ctLen;
+      const hasHop = e.target.dataset.ctHasHop === '1';
+      const ckt = st.circuits.find(x => x.status !== 'Removed' && x.way === way);
+      if (!ckt) return;
+      if (hasHop) {
+        const hops = getCircuitHopChain(ckt.id);
+        if (hops.length === 1) {
+          await mutate('upsert_trunk_hop', {
+            circuitKey: way, hopNum: hops[0].hopNum,
+            fromPlace: hops[0].fromPlace, toPlace: hops[0].toPlace,
+            lengthM: v, conduitGroup: hops[0].conduitGroup || ckt.routeGroup || '',
+            hopNotes: hops[0].hopNotes || '',
+          }, `Updated ${way} cable run = ${v}m`);
+          return;
+        }
+      }
+      await mutate('update_circuit', { circuitKey: way, patch: { estTrunkMm: Math.round(v * 1000) } }, `Updated ${way} est. cable run = ${v}m`);
+    }));
+    tbody.querySelectorAll('.ct-real-inp').forEach(inp => inp.addEventListener('change', e => {
+      const raw = e.target.value.trim();
+      mutate('update_circuit', {
+        circuitKey: e.target.dataset.ctReal,
+        patch: { realisticOverride: raw === '' ? null : Math.max(0, Math.round(Number(raw))) },
+      }, `Updated ${e.target.dataset.ctReal} realistic load`);
+    }));
+  }
+
+  function renderCircuitsWorkbench() {
+    const st = UI.data.state;
+    const der = UI.data.derived;
+    const finals = st.circuits.filter(c => c.status !== 'Removed' && !der.circuitsDerived[c.id]?.isFeeder);
+    const verifiedCnt = finals.filter(c => (der.circuitsDerived[c.id]?.activeHops || 0) > 0).length;
+    const totalTrunkM = round2(finals.reduce((s, c) => s + (der.circuitsDerived[c.id]?.effectiveTrunkM || 0), 0));
+    const alertCnt = finals.filter(c => (der.circuitsDerived[c.id]?.alerts || []).length > 0).length;
+
+    const wb = document.getElementById('workbench');
+    wb.innerHTML = `
+      <div class="space-y-3">
+        <!-- Top Compact Summary + New Circuit CTA -->
+        <div class="card rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap items-center gap-4 text-xs font-mono tnum">
+            <div><span class="text-[var(--muted)]">Final Circuits:</span> <strong class="text-sm">${finals.length}</strong></div>
+            <div><span class="text-[var(--muted)]">Verified Runs:</span> <strong class="text-blue-400">${verifiedCnt}</strong> <span class="text-[var(--muted)]">/ ${finals.length}</span></div>
+            <div><span class="text-[var(--muted)]">Total Trunk:</span> <strong>${totalTrunkM} m</strong></div>
+            <div><span class="text-[var(--muted)]">Peak Load:</span> <strong>${der.totals.realisticKw} kW</strong> <span class="text-[var(--muted)]">(Conn ${der.totals.connectedKw} kW)</span></div>
+            <div><span class="text-[var(--muted)]">Alerts:</span> <strong class="${alertCnt ? 'text-amber-400' : 'text-emerald-400'}">${alertCnt}</strong></div>
+          </div>
+          <button id="btnCktTabNew" class="btn-primary text-xs">+ New Circuit</button>
+        </div>
+
+        <!-- Focus-Safe Filter Toolbar + Circuits Table -->
+        <div class="card rounded-xl overflow-hidden">
+          <div class="p-3 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-1.5">
+              ${[['ALL','All Finals'], ['DB1','DB1'], ['DB2','DB2'], ['DB3','DB3'], ['DB4','DB4'], ['FEEDERS','Feeders']].map(([k, lbl]) => `
+                <button data-cdb="${k}" class="cdb-btn px-2.5 py-1 rounded-md font-mono text-xs cursor-pointer ${
+                  UI.cktDbFilter === k ? 'bg-blue-600 text-white font-semibold' : 'card2 text-[var(--muted)] hover:text-[var(--fg)]'
+                }">${lbl}</button>
+              `).join('')}
+              <select id="cktSupSel" class="inp text-xs py-1 ml-1">
+                <option value="ALL" ${UI.cktSupplyFilter === 'ALL' ? 'selected' : ''}>All Supply</option>
+                <option value="Inverter" ${UI.cktSupplyFilter === 'Inverter' ? 'selected' : ''}>⚡ Inverter</option>
+                <option value="Mains" ${UI.cktSupplyFilter === 'Mains' ? 'selected' : ''}>Mains</option>
+              </select>
+              ${[['ALL','All'], ['EST_ONLY','Est. Only'], ['ALERTS','Alerts'], ['EMPTY','0 Pts']].map(([k, lbl]) => `
+                <button data-cqf="${k}" class="cqf-btn px-2 py-0.5 rounded-full text-[11px] border cursor-pointer ${
+                  UI.cktQuickFilter === k ? 'border-blue-500/70 bg-blue-600/15 text-blue-400 font-medium' : 'border-[var(--border)] text-[var(--muted)] hover:text-[var(--fg)]'
+                }">${lbl}</button>
+              `).join('')}
+            </div>
+            <div class="flex items-center gap-2">
+              <span id="circuitsCountLbl" class="text-[11px] font-mono text-[var(--muted)]"></span>
+              <input id="cktSearchInp" type="text" value="${escAttr(UI.cktSearch)}" placeholder="Search way, name, board, pipe…" class="inp text-xs w-56" />
+            </div>
+          </div>
+
+          <div class="overflow-x-auto max-h-[calc(100vh-205px)] overflow-y-auto">
+            <table class="w-full text-left border-collapse text-xs">
+              <thead class="sticky top-0 card2 text-[var(--muted)] text-[11px] z-10">
+                <tr>
+                  <th class="py-2 px-3">Way</th>
+                  <th class="py-2 px-2">Circuit Name &amp; Conduit Pipe</th>
+                  <th class="py-2 px-2">Cable Path (DB → Boards)</th>
+                  <th class="py-2 px-2">Supply</th>
+                  <th class="py-2 px-2">Wire &amp; Breaker</th>
+                  <th class="py-2 px-2">Cable Run (m)</th>
+                  <th class="py-2 px-2 text-center">Pts</th>
+                  <th class="py-2 px-2">Conn / Real W</th>
+                  <th class="py-2 px-2 text-center">Phase</th>
+                  <th class="py-2 px-3 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="circuitsTableBody" class="divide-y divide-[var(--border)]/70"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    `;
+
+    document.getElementById('btnCktTabNew').addEventListener('click', () => {
+      const defDb = ['DB1', 'DB2', 'DB3', 'DB4'].includes(UI.cktDbFilter) ? UI.cktDbFilter : 'DB1';
+      openNewCircuitModal({ originDb: defDb, key: '' });
+    });
+    document.querySelectorAll('.cdb-btn').forEach(b => b.addEventListener('click', () => { UI.cktDbFilter = b.dataset.cdb; renderCircuitsWorkbench(); }));
+    document.getElementById('cktSupSel').addEventListener('change', e => { UI.cktSupplyFilter = e.target.value; renderCircuitsWorkbench(); });
+    document.querySelectorAll('.cqf-btn').forEach(b => b.addEventListener('click', () => { UI.cktQuickFilter = b.dataset.cqf; renderCircuitsWorkbench(); }));
+    document.getElementById('cktSearchInp').addEventListener('input', e => {
+      UI.cktSearch = e.target.value;
+      updateCircuitsTableBody(); // Preserves input focus!
+    });
+
+    updateCircuitsTableBody();
+  }
+
+  // =========================================================================
+  // WORKBENCH 3: BOARDS & PLATE DESIGNER (v7.4 Series Finishes + Legrand SKU Picker)
   // =========================================================================
   function getFilteredBoards() {
     const st = UI.data.state;
@@ -2246,51 +2539,120 @@
     inp.addEventListener('input', e => renderMatches(e.target.value));
   }
 
-  // BACKLOG #1: Edit Circuit Modal with Safe Cascading Circuit Name (Circuits!A) Rename
+  // FULL EDIT CIRCUIT + CABLE PATH (TRUNK_HOPS) & CONDUIT PIPE MODAL
   function openEditCircuitModal(way) {
     const st = UI.data.state;
+    const der = UI.data.derived;
     const c = st.circuits.find(x => x.status !== 'Removed' && x.way === way) || st.circuits.find(x => x.way === way);
     if (!c) return;
+    const cd = der.circuitsDerived[c.id] || {};
     const prots = ['', ...Object.keys(st.lists.switchgearRates)];
+    const supplyClasses = Object.keys(st.lists.supplyClasses);
+    const activePlaces = st.places.filter(p => p.status !== 'Removed' && (p.kind === 'Switchboard' || p.kind === 'Distribution Board' || p.kind === 'Main Panel' || p.kind === 'Inverter Panel'));
+    const activeSbs = st.places.filter(p => p.status !== 'Removed' && p.kind === 'Switchboard');
+    const existingGroups = [...new Set([
+      ...st.circuits.filter(x => x.status !== 'Removed' && x.routeGroup).map(x => x.routeGroup),
+      ...st.trunkHops.filter(h => h.status !== 'Removed' && h.conduitGroup).map(h => h.conduitGroup),
+    ])].sort();
+
     const refPlan = st.plan.filter(p => p.circuitId === c.id).length;
-    const refHops = st.trunkHops.filter(h => h.circuitId === c.id).length;
+    const refHops = st.trunkHops.filter(h => h.circuitId === c.id && h.status !== 'Removed').length;
     const refCtrls = st.controls.filter(x => x.ownCircuit === c.id).length;
     const refChild = st.circuits.filter(x => x.parentCircuit === c.id).length;
 
+    let draftHops = getCircuitHopChain(c.id).map(h => ({
+      fromPlace: h.fromPlace,
+      toPlace: h.toPlace,
+      lengthM: round2((h.lengthMm || 0) / 1000),
+      conduitGroup: h.conduitGroup || c.routeGroup || '',
+    }));
+    let hopsDirty = false;
+
     openModal(`
       <div class="px-4 py-3 border-b border-[var(--border)] flex items-center justify-between shrink-0">
-        <span class="font-bold text-sm">⚙ Circuit Settings &amp; Rename: <code class="font-mono text-blue-400">${esc(c.way)}</code></span>
+        <span class="font-bold text-sm">⚙ Edit Circuit &amp; Cable Path: <code class="font-mono text-blue-400">${esc(c.way)}</code></span>
         <button id="mClose" class="btn-ghost text-xs">✕</button>
       </div>
       <div class="p-4 overflow-y-auto space-y-3 text-xs">
-        <!-- Backlog #1: Safe Cascading Circuit Name ID Rename -->
+        <datalist id="ecGroupsDatalist">${existingGroups.map(g => `<option value="${escAttr(g)}"></option>`).join('')}</datalist>
+
+        <!-- Safe Cascading Circuit Name ID Rename -->
         <div class="card2 rounded-lg p-3 space-y-1.5">
           <label class="block space-y-1">
             <span class="font-semibold">Circuit Name ID (<code class="font-mono">Circuits!A</code>)</span>
             <input id="ecNewId" type="text" value="${escAttr(c.id)}" class="inp w-full font-mono text-xs" />
           </label>
           <div id="ecIdHint" class="text-[11px] text-[var(--muted)]">
-            No commas allowed (<code class="font-mono">Places!R</code> splits by <code class="font-mono">, </code>). Safely cascades to <strong>${refPlan}</strong> Plan pt(s), <strong>${refHops}</strong> Trunk_Hops, <strong>${refCtrls}</strong> Controls${refChild ? `, ${refChild} child circuit(s)` : ''}.
+            No commas allowed (<code class="font-mono">Places!R</code> splits by <code class="font-mono">, </code>). Safely cascades to <strong>${refPlan}</strong> Plan pt(s), <strong>${refHops}</strong> active hop(s), <strong>${refCtrls}</strong> Controls${refChild ? `, ${refChild} child circuit(s)` : ''}.
           </div>
           <div id="ecCommaErr" class="hidden text-[11px] text-red-400 font-semibold">🔴 Remove commas (,) from Circuit Name ID — use "&amp;" or "/" instead.</div>
         </div>
 
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          <label class="space-y-1"><span class="text-[var(--muted)]">Wire Override (mm² · blank = rule)</span>
-            <input id="ecWire" type="number" step="0.5" min="0" value="${c.wireOverride ?? ''}" placeholder="Rule default" class="inp w-full font-mono" />
+        <!-- Core Circuit Settings -->
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <label class="space-y-1"><span class="text-[var(--muted)]">Supply Class</span>
+            <select id="ecSup" class="inp w-full">
+              ${supplyClasses.map(sc => `<option value="${escAttr(sc)}" ${c.supplyClass === sc ? 'selected' : ''}>${esc(sc)}</option>`).join('')}
+            </select>
           </label>
-          <label class="space-y-1"><span class="text-[var(--muted)]">Earth Override (mm² · blank = rule)</span>
-            <input id="ecEarth" type="number" step="0.5" min="0" value="${c.earthOverride ?? ''}" placeholder="Rule default" class="inp w-full font-mono" />
+          <label class="space-y-1"><span class="text-[var(--muted)]">Phase</span>
+            <select id="ecPhase" class="inp w-full font-mono">
+              ${['TBD', 'R', 'Y', 'B', '3-Phase'].map(ph => `<option value="${ph}" ${c.phase === ph ? 'selected' : ''}>${ph}</option>`).join('')}
+            </select>
           </label>
-          <label class="space-y-1"><span class="text-[var(--muted)]">Protection Override</span>
+          <label class="space-y-1"><span class="text-[var(--muted)]">End Board (<code class="font-mono">Circuits!D</code>)</span>
+            <select id="ecEndBd" class="inp w-full font-mono">
+              ${activePlaces.map(p => `<option value="${escAttr(p.name)}" ${c.endBoard === p.name ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+            </select>
+          </label>
+
+          <label class="space-y-1 sm:col-span-2">
+            <span class="text-[var(--muted)]">Conduit / Route Group (<code class="font-mono">Circuits!AF</code> · type new name for a separate conduit pipe)</span>
+            <input id="ecGroup" list="ecGroupsDatalist" type="text" value="${escAttr(c.routeGroup || '')}" placeholder="e.g. ${escAttr(c.originDb + ' · ' + c.endBoard)} (own conduit)" class="inp w-full font-mono" />
+          </label>
+          <label class="space-y-1">
+            <span class="text-[var(--muted)]">Est. Trunk Length (m · <code class="font-mono">Circuits!L</code>)</span>
+            <input id="ecEstLen" type="number" step="0.1" min="0" value="${c.estTrunkMm != null ? round2(c.estTrunkMm / 1000) : ''}" placeholder="5.0" class="inp w-full font-mono" />
+          </label>
+
+          <label class="space-y-1"><span class="text-[var(--muted)]">Wire Override (mm²)</span>
+            <input id="ecWire" type="number" step="0.5" min="0" value="${c.wireOverride ?? ''}" placeholder="Rule (${cd.activeWire || 1.5})" class="inp w-full font-mono" />
+          </label>
+          <label class="space-y-1"><span class="text-[var(--muted)]">Earth Override (mm²)</span>
+            <input id="ecEarth" type="number" step="0.5" min="0" value="${c.earthOverride ?? ''}" placeholder="Rule (${cd.activeEarth || 1.5})" class="inp w-full font-mono" />
+          </label>
+          <label class="space-y-1"><span class="text-[var(--muted)]">Realistic Peak Load (W)</span>
+            <input id="ecRealW" type="number" step="50" min="0" value="${c.realisticOverride ?? ''}" placeholder="Conn (${cd.connectedW || 0}W)" class="inp w-full font-mono" />
+          </label>
+
+          <label class="space-y-1 sm:col-span-2"><span class="text-[var(--muted)]">Protection Override</span>
             <select id="ecProt" class="inp w-full">
               ${prots.map(p => `<option value="${escAttr(p)}" ${c.protOverride === p ? 'selected' : ''}>${p || '(Rule Default)'}</option>`).join('')}
             </select>
           </label>
-          <label class="space-y-1"><span class="text-[var(--muted)]">Rating Override (A · blank = rule)</span>
-            <input id="ecRat" type="number" min="0" value="${c.ratingOverride ?? ''}" placeholder="Rule default" class="inp w-full font-mono" />
+          <label class="space-y-1"><span class="text-[var(--muted)]">Rating Override (A)</span>
+            <input id="ecRat" type="number" min="0" value="${c.ratingOverride ?? ''}" placeholder="Rule (${cd.activeRating || 10}A)" class="inp w-full font-mono" />
           </label>
         </div>
+
+        <!-- Cable Path & Conduit Hops Editor (Reorder boards, put board BEFORE another, or set separate conduit!) -->
+        <div class="card2 rounded-xl p-3 space-y-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div class="font-semibold">Cable Path &amp; Conduit Hops (<code class="font-mono">Trunk_Hops</code>)</div>
+              <div class="text-[11px] text-[var(--muted)]">Control exact DB → Board → Board order, segment lengths (m), and per-hop conduit pipe.</div>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <button type="button" id="ecDirectHopBtn" class="btn text-[11px] py-0.5 px-2" title="Set single direct cable run from Origin DB straight to End Board">Direct ${esc(c.originDb)}→End</button>
+              <button type="button" id="ecAddHopBtn" class="btn text-[11px] py-0.5 px-2">+ Add Leg</button>
+            </div>
+          </div>
+          <div id="ecHopsList" class="space-y-1.5"></div>
+        </div>
+
+        <label class="block space-y-1"><span class="text-[var(--muted)]">Notes (<code class="font-mono">Circuits!O</code>)</span>
+          <input id="ecNotes" type="text" value="${escAttr(c.notes || '')}" class="inp w-full" />
+        </label>
       </div>
       <div class="px-4 py-3 border-t border-[var(--border)] flex items-center justify-between shrink-0">
         <button id="ecArch" class="btn-danger text-xs">Archive Circuit</button>
@@ -2299,11 +2661,77 @@
           <button id="ecSave" class="btn-primary text-xs">Save Changes</button>
         </div>
       </div>
-    `);
+    `, 'max-w-3xl');
 
     const idInp = document.getElementById('ecNewId');
     const commaErr = document.getElementById('ecCommaErr');
     const saveBtn = document.getElementById('ecSave');
+    const endBdSel = document.getElementById('ecEndBd');
+    const grpInp = document.getElementById('ecGroup');
+    const estInp = document.getElementById('ecEstLen');
+
+    const renderHopsEditor = () => {
+      const box = document.getElementById('ecHopsList');
+      if (!draftHops.length) {
+        box.innerHTML = `<div class="text-[11px] text-[var(--muted)] italic p-2 rounded border border-dashed border-[var(--border)]">No verified hops yet — using Est. Trunk Length (${estInp.value || 0}m) directly from ${esc(c.originDb)} → ${esc(endBdSel.value)}. Click <strong>Direct ${esc(c.originDb)}→End</strong> or <strong>+ Add Leg</strong> to record exact path &amp; conduit.</div>`;
+        return;
+      }
+      box.innerHTML = draftHops.map((h, i) => `
+        <div class="grid grid-cols-12 gap-1.5 items-center bg-[var(--bg)] p-1.5 rounded-lg border border-[var(--border)]">
+          <div class="col-span-1 font-mono text-[10px] text-[var(--muted)] text-center">#${i + 1}</div>
+          <select data-hi="${i}" data-hf="fromPlace" class="ec-hop-fld col-span-3 inp text-[11px] font-mono py-1 px-1.5">
+            ${activePlaces.map(p => `<option value="${escAttr(p.name)}" ${p.name === h.fromPlace ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+          </select>
+          <select data-hi="${i}" data-hf="toPlace" class="ec-hop-fld col-span-3 inp text-[11px] font-mono py-1 px-1.5">
+            ${activeSbs.map(p => `<option value="${escAttr(p.name)}" ${p.name === h.toPlace ? 'selected' : ''}>→ ${esc(p.name)}</option>`).join('')}
+          </select>
+          <div class="col-span-2 flex items-center gap-0.5">
+            <input type="number" step="0.1" min="0" value="${h.lengthM}" data-hi="${i}" data-hf="lengthM" class="ec-hop-fld inp w-full text-[11px] font-mono text-right py-1 px-1" />
+            <span class="text-[10px] text-[var(--muted)]">m</span>
+          </div>
+          <input type="text" list="ecGroupsDatalist" value="${escAttr(h.conduitGroup)}" data-hi="${i}" data-hf="conduitGroup" placeholder="Pipe group" class="ec-hop-fld col-span-2 inp text-[10px] font-mono py-1 px-1.5" title="Conduit pipe for this leg (Trunk_Hops!I)" />
+          <div class="col-span-1 flex items-center justify-end gap-0.5">
+            <button type="button" data-hswap="${i}" data-dir="-1" ${i === 0 ? 'disabled' : ''} class="ec-hswap btn-ghost text-[10px] px-1 py-0.2 disabled:opacity-25" title="Move leg earlier">▲</button>
+            <button type="button" data-hdel="${i}" class="ec-hdel btn-ghost text-[10px] px-1 py-0.2 text-red-400" title="Remove leg">✕</button>
+          </div>
+        </div>
+      `).join('');
+
+      box.querySelectorAll('.ec-hop-fld').forEach(el => el.addEventListener('change', e => {
+        const idx = Number(e.target.dataset.hi), fld = e.target.dataset.hf;
+        draftHops[idx][fld] = fld === 'lengthM' ? Math.max(0, parseFloat(e.target.value) || 0) : e.target.value;
+        hopsDirty = true;
+      }));
+      box.querySelectorAll('.ec-hswap').forEach(b => b.addEventListener('click', () => {
+        const i = Number(b.dataset.hswap), j = i + Number(b.dataset.dir);
+        if (j < 0 || j >= draftHops.length) return;
+        [draftHops[i], draftHops[j]] = [draftHops[j], draftHops[i]];
+        // Auto-chain From/To cleanly when swapping adjacent hops if continuous
+        draftHops[0].fromPlace = c.originDb;
+        for (let k = 1; k < draftHops.length; k++) draftHops[k].fromPlace = draftHops[k - 1].toPlace;
+        hopsDirty = true;
+        renderHopsEditor();
+      }));
+      box.querySelectorAll('.ec-hdel').forEach(b => b.addEventListener('click', () => {
+        draftHops.splice(Number(b.dataset.hdel), 1);
+        hopsDirty = true;
+        renderHopsEditor();
+      }));
+    };
+
+    document.getElementById('ecDirectHopBtn').addEventListener('click', () => {
+      const lenM = parseFloat(estInp.value) || cd.effectiveTrunkM || 5.0;
+      draftHops = [{ fromPlace: c.originDb, toPlace: endBdSel.value, lengthM: lenM, conduitGroup: grpInp.value.trim() || `${c.originDb} · ${endBdSel.value}` }];
+      hopsDirty = true;
+      renderHopsEditor();
+    });
+    document.getElementById('ecAddHopBtn').addEventListener('click', () => {
+      const prevTo = draftHops.length ? draftHops[draftHops.length - 1].toPlace : c.originDb;
+      draftHops.push({ fromPlace: prevTo, toPlace: endBdSel.value, lengthM: 2.0, conduitGroup: grpInp.value.trim() || `${c.originDb} · ${endBdSel.value}` });
+      hopsDirty = true;
+      renderHopsEditor();
+    });
+
     const validateId = () => {
       const v = idInp.value.trim();
       const bad = !v || v.includes(',');
@@ -2311,6 +2739,7 @@
       saveBtn.disabled = bad;
     };
     idInp.addEventListener('input', validateId);
+    renderHopsEditor();
 
     document.getElementById('mClose').onclick = document.getElementById('mCancel').onclick = closeModal;
     document.getElementById('ecArch').onclick = async () => {
@@ -2321,14 +2750,25 @@
     saveBtn.onclick = async () => {
       const newId = idInp.value.trim();
       if (!newId || newId.includes(',')) return;
+      const estM = parseOptNum(estInp.value);
       const patch = {
+        supplyClass: document.getElementById('ecSup').value,
+        phase: document.getElementById('ecPhase').value,
+        endBoard: endBdSel.value,
+        routeGroup: grpInp.value.trim(),
+        estTrunkMm: estM === null ? c.estTrunkMm : Math.round(Math.max(0, estM) * 1000),
         wireOverride: parseOptNum(document.getElementById('ecWire').value),
         earthOverride: parseOptNum(document.getElementById('ecEarth').value),
+        realisticOverride: parseOptNum(document.getElementById('ecRealW').value),
         protOverride: document.getElementById('ecProt').value,
         ratingOverride: parseOptNum(document.getElementById('ecRat').value),
+        notes: document.getElementById('ecNotes').value,
       };
       if (newId !== c.id) patch.newId = newId;
-      await mutate('update_circuit', { circuitKey: c.way, patch }, newId !== c.id ? `Renamed & updated ${c.way}` : `Updated ${c.way} overrides`);
+      await mutate('update_circuit', { circuitKey: c.way, patch }, newId !== c.id ? `Renamed & updated ${c.way}` : `Updated ${c.way}`);
+      if (hopsDirty) {
+        await mutate('replace_circuit_hops', { circuitKey: c.way, hops: draftHops }, `Saved ${c.way} cable path (${draftHops.length} leg${draftHops.length === 1 ? '' : 's'})`);
+      }
       closeModal();
     };
   }
@@ -2618,6 +3058,26 @@
               <span class="leading-snug"><strong>Create a brand-new dedicated circuit</strong> for this module (e.g. isolating Fridge onto its own Inverter circuit)</span>
             </label>
           </div>
+          <div id="epNewCktFields" class="hidden pt-2 border-t border-[var(--border)]/70 grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div class="sm:col-span-2 flex items-center justify-between text-[11px] font-mono">
+              <span class="text-blue-400 font-semibold" id="epNewCktWayBadge"></span>
+              <span class="text-[var(--muted)]" id="epNewCktIdPrev"></span>
+            </div>
+            <label class="space-y-0.5"><span class="text-[var(--muted)] text-[11px]">New Circuit Label (no commas)</span>
+              <input id="epNcLbl" type="text" value="${escAttr((pt.spotLabel || pt.pointName) + ' Dedicated')}" class="inp w-full text-xs" />
+            </label>
+            <label class="space-y-0.5"><span class="text-[var(--muted)] text-[11px]">Cable Length from DB (m)</span>
+              <input id="epNcLen" type="number" step="0.1" min="0" value="${curCkt?.estTrunkMm ? round2(curCkt.estTrunkMm / 1000) : 5}" class="inp w-full font-mono text-xs" />
+            </label>
+            <label class="space-y-0.5"><span class="text-[var(--muted)] text-[11px]">Conduit Pipe Group (leave custom name for separate pipe)</span>
+              <input id="epNcGrp" type="text" value="${escAttr(curCkt?.routeGroup || ((curCkt?.originDb || 'DB1') + ' · ' + pt.board))}" class="inp w-full font-mono text-xs" />
+            </label>
+            <label class="space-y-0.5"><span class="text-[var(--muted)] text-[11px]">Phase</span>
+              <select id="epNcPh" class="inp w-full font-mono text-xs">
+                ${['TBD', 'R', 'Y', 'B'].map(ph => `<option value="${ph}">${ph}</option>`).join('')}
+              </select>
+            </label>
+          </div>
         </div>
 
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -2689,6 +3149,17 @@
       reuseLbl.innerHTML = existing
         ? `<strong>(Recommended) Reuse matching circuit</strong> on ${esc(pt.board)}: <code class="font-mono text-blue-400">${esc(existing.way)}</code> (${esc(existing.id.split(' · ')[1] || existing.id)})`
         : `<strong>(Recommended) Reuse matching circuit</strong> on ${esc(pt.board)} if available <span class="text-[var(--muted)]">(none found — will create a new circuit automatically)</span>`;
+      const forceNew = document.querySelector('input[name="epSupMode"]:checked')?.value === 'force-new';
+      const showNewBox = forceNew || !existing;
+      document.getElementById('epNewCktFields')?.classList.toggle('hidden', !showNewBox);
+      if (showNewBox) {
+        const odb = curCkt?.originDb || 'DB1';
+        const nw = nextDbWayPreview(odb);
+        const tok = st.lists.supplyClasses[targetSc]?.token || 'P';
+        const lbl = document.getElementById('epNcLbl')?.value.trim() || `${pt.pointName} Dedicated`;
+        document.getElementById('epNewCktWayBadge').textContent = `Assigns ${nw}`;
+        document.getElementById('epNewCktIdPrev').textContent = `${odb} → ${pt.board} (${tok}) · ${lbl}`;
+      }
     };
     refreshPointPreview();
     refreshReuseHint();
@@ -2696,6 +3167,8 @@
     sufInp.addEventListener('input', refreshPointPreview);
     bdSel.addEventListener('change', () => { refreshPointPreview(); refreshFeedSelector(); });
     supSel.addEventListener('change', refreshReuseHint);
+    document.querySelectorAll('input[name="epSupMode"]').forEach(r => r.addEventListener('change', refreshReuseHint));
+    document.getElementById('epNcLbl')?.addEventListener('input', refreshReuseHint);
 
     document.getElementById('mClose').onclick = document.getElementById('mCancel').onclick = closeModal;
     document.getElementById('epMakeRemote')?.addEventListener('click', () => openMakeRemoteModal(pt.pointName));
@@ -2714,11 +3187,21 @@
     }));
     document.getElementById('epFlipSupBtn').onclick = async () => {
       const forceNew = document.querySelector('input[name="epSupMode"]:checked')?.value === 'force-new';
+      const ncLbl = document.getElementById('epNcLbl')?.value.trim() || '';
+      if (ncLbl.includes(',')) return showToast('Remove commas from the new circuit label', 'err');
+      const ncLen = parseOptNum(document.getElementById('epNcLen')?.value);
+      const newCircuitDetails = {
+        label: ncLbl,
+        estTrunkM: ncLen,
+        routeGroup: document.getElementById('epNcGrp')?.value.trim() || '',
+        phase: document.getElementById('epNcPh')?.value || 'TBD',
+      };
       const res = await mutate('change_module_supply', {
         pointName: pt.pointName,
         targetSupplyClass: supSel.value,
         createNewIfMissing: true,
         forceNewCircuit: forceNew,
+        newCircuitDetails,
       }, forceNew ? `Created dedicated circuit for ${pt.pointName}` : `Updated ${pt.pointName} supply`);
       if (res?.circuit?.way) showToast(`${pt.pointName} → ${res.circuit.way}${res.created ? ' (new circuit)' : ' (reused)'}`, 'ok');
       closeModal();
@@ -3311,9 +3794,15 @@
   function openSplitBoardModal(boardName) {
     const st = UI.data.state;
     const der = UI.data.derived;
+    const pl = st.places.find(p => p.name === boardName && p.status !== 'Removed');
     const pts = st.plan.filter(p => p.status !== 'Removed' && p.board === boardName);
     const supplyClasses = Object.keys(st.lists.supplyClasses).filter(k => !k.includes('Feeder'));
+    const prots = ['', ...Object.keys(st.lists.switchgearRates)];
+    const existingGroups = [...new Set(st.circuits.filter(x => x.status !== 'Removed' && x.routeGroup).map(x => x.routeGroup))].sort();
     const half = Math.ceil(pts.length / 2);
+    const parentCkts = st.circuits.filter(c => c.status !== 'Removed' && pts.some(p => p.circuitId === c.id));
+    const originDb = parentCkts[0]?.originDb || st.lists.rooms[pl?.area || '']?.defaultDb || 'DB1';
+    const nextWay = nextDbWayPreview(originDb);
 
     openModal(`
       <div class="px-4 py-3 border-b border-[var(--border)] flex items-center justify-between shrink-0">
@@ -3321,34 +3810,76 @@
         <button id="mClose" class="btn-ghost text-xs">✕</button>
       </div>
       <div class="p-4 overflow-y-auto space-y-3 text-xs">
+        <datalist id="spGrpList">${existingGroups.map(g => `<option value="${escAttr(g)}"></option>`).join('')}</datalist>
+
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-          <label class="space-y-1"><span class="text-[var(--muted)]">New Board Name</span>
+          <label class="space-y-1"><span class="text-[var(--muted)] font-medium">New Board Name</span>
             <input id="spNewName" type="text" value="${escAttr(boardName + '_2')}" class="inp w-full font-mono" />
           </label>
-          <label class="space-y-1"><span class="text-[var(--muted)]">Split Mode</span>
+          <label class="space-y-1 sm:col-span-2"><span class="text-[var(--muted)] font-medium">Cable Feed Path &amp; Circuit Option</span>
             <select id="spMode" class="inp w-full">
-              <option value="chain">Trunk Chain (${esc(boardName)} → New)</option>
-              <option value="y-branch">Y-Branch (DB → New)</option>
-              <option value="new-circuit">⚡ Create New Dedicated Circuit</option>
+              <option value="direct">Direct from ${esc(originDb)} (${esc(originDb)} → New · moves exclusive circuit cleanly)</option>
+              <option value="chain">Chain AFTER ${esc(boardName)} (${esc(originDb)} → ${esc(boardName)} → New)</option>
+              <option value="chain-before">Chain BEFORE ${esc(boardName)} (${esc(originDb)} → New → ${esc(boardName)})</option>
+              <option value="new-circuit">⚡ Create Brand-New Dedicated Circuit (${esc(nextWay)} · ${esc(originDb)} → New)</option>
             </select>
-          </label>
-          <label class="space-y-1"><span class="text-[var(--muted)]">Hop / Trunk Length (m)</span>
-            <input id="spHopM" type="number" step="0.1" min="0" value="1.5" class="inp w-full font-mono" />
           </label>
         </div>
 
-        <div id="spNewCktBox" class="hidden card2 rounded-lg p-2.5 grid grid-cols-1 sm:grid-cols-3 gap-2">
-          <label class="space-y-1"><span class="text-[var(--muted)]">New Circuit Supply Class</span>
-            <select id="spSupply" class="inp w-full">
-              ${supplyClasses.map(sc => `<option value="${escAttr(sc)}" ${sc.includes('(P)') ? 'selected' : ''}>${esc(sc)}</option>`).join('')}
-            </select>
+        <!-- Dynamic Cable Length(s) + Conduit Pipe Choice -->
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <label class="space-y-1"><span id="spHopLbl" class="text-[var(--muted)] font-medium">Cable Run ${esc(originDb)} → New (m)</span>
+            <input id="spHopM" type="number" step="0.1" min="0" value="3.5" class="inp w-full font-mono" />
           </label>
-          <label class="space-y-1"><span class="text-[var(--muted)]">New Circuit Label</span>
-            <input id="spLabel" type="text" value="${escAttr(boardName + ' Split')}" class="inp w-full" />
+          <label id="spHop2Wrap" class="hidden space-y-1"><span class="text-[var(--muted)] font-medium">Leg 2: New → ${esc(boardName)} (m)</span>
+            <input id="spHop2M" type="number" step="0.1" min="0" value="2.0" class="inp w-full font-mono" />
           </label>
-          <label class="space-y-1"><span class="text-[var(--muted)]">Route / Conduit Group</span>
-            <input id="spGroup" type="text" placeholder="Leave blank for own pipe" class="inp w-full" />
+          <label id="spCondWrap" class="space-y-1 sm:col-span-2"><span class="text-[var(--muted)] font-medium">Conduit Pipe (leave blank = share parent pipe, or enter a new pipe name)</span>
+            <input id="spCondGrp" list="spGrpList" type="text" placeholder="Same conduit as ${escAttr(boardName)} (or type e.g. ${escAttr(originDb + ' · New Own Pipe')})" class="inp w-full font-mono" />
           </label>
+        </div>
+
+        <!-- Smart Orphan / Existing Circuit Hint -->
+        <div id="spSmartHint" class="hidden rounded-lg px-3 py-2 text-[11px] border border-blue-500/40 bg-blue-500/10 text-blue-200 leading-relaxed"></div>
+
+        <!-- Full New Dedicated Circuit Details (only when mode === 'new-circuit') -->
+        <div id="spNewCktBox" class="hidden card2 rounded-xl p-3 space-y-2.5 border border-emerald-500/30">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="font-semibold text-emerald-400">⚡ New Dedicated Circuit Details (<code class="font-mono">${esc(nextWay)}</code>)</span>
+            <span id="spNcPreview" class="text-[11px] font-mono text-[var(--muted)]"></span>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <label class="space-y-1"><span class="text-[var(--muted)]">Supply Class</span>
+              <select id="spSupply" class="inp w-full">
+                ${supplyClasses.map(sc => `<option value="${escAttr(sc)}" ${sc.includes('(IP)') ? 'selected' : ''}>${esc(sc)}</option>`).join('')}
+              </select>
+            </label>
+            <label class="space-y-1"><span class="text-[var(--muted)]">Circuit Short Label (no commas)</span>
+              <input id="spLabel" type="text" value="${escAttr(boardName + ' Dedicated')}" class="inp w-full" />
+            </label>
+            <label class="space-y-1"><span class="text-[var(--muted)]">Phase</span>
+              <select id="spPhase" class="inp w-full font-mono">
+                ${['TBD', 'R', 'Y', 'B'].map(ph => `<option value="${ph}">${ph}</option>`).join('')}
+              </select>
+            </label>
+            <label class="space-y-1 sm:col-span-2"><span class="text-[var(--muted)]">Conduit / Route Group (blank = own dedicated conduit)</span>
+              <input id="spGroup" list="spGrpList" type="text" placeholder="${escAttr(originDb + ' · ' + boardName + '_2')}" class="inp w-full font-mono" />
+            </label>
+            <label class="space-y-1"><span class="text-[var(--muted)]">Realistic Peak (W · optional)</span>
+              <input id="spRealW" type="number" step="50" min="0" placeholder="Auto (Connected W)" class="inp w-full font-mono" />
+            </label>
+            <label class="space-y-1"><span class="text-[var(--muted)]">Wire Override (mm²)</span>
+              <input id="spWire" type="number" step="0.5" min="0" placeholder="Rule default" class="inp w-full font-mono" />
+            </label>
+            <label class="space-y-1"><span class="text-[var(--muted)]">Protection Override</span>
+              <select id="spProt" class="inp w-full">
+                ${prots.map(p => `<option value="${escAttr(p)}">${p || '(Rule Default)'}</option>`).join('')}
+              </select>
+            </label>
+            <label class="space-y-1"><span class="text-[var(--muted)]">Breaker Rating (A)</span>
+              <input id="spRat" type="number" min="0" placeholder="Rule default" class="inp w-full font-mono" />
+            </label>
+          </div>
         </div>
 
         <div class="space-y-1.5">
@@ -3360,12 +3891,16 @@
             ${pts.map((p, i) => {
               const pc = der.planCalc[p.pointName];
               const mW = pc.swM + (pc.isRemoteBox ? 0 : pc.sockM);
+              const ckt = st.circuits.find(x => x.id === p.circuitId);
+              const cd = der.circuitsDerived[p.circuitId];
+              const disp = formatModuleDisplay(p);
               return `
                 <label class="flex items-center justify-between gap-2 py-0.5 cursor-pointer">
                   <span class="flex items-center gap-2 min-w-0">
-                    <input type="checkbox" class="sp-chk accent-blue-500" value="${escAttr(p.pointName)}" data-mw="${mW}" ${i >= half ? 'checked' : ''} />
-                    <span class="font-mono font-semibold shrink-0">${esc(p.pointName)}</span>
-                    <span class="text-[var(--muted)] truncate">${esc(p.equipment || p.preset)}</span>
+                    <input type="checkbox" class="sp-chk accent-blue-500" value="${escAttr(p.pointName)}" data-mw="${mW}" data-cid="${escAttr(p.circuitId)}" ${i >= half ? 'checked' : ''} />
+                    <span class="font-semibold truncate">${esc(disp.title)}</span>
+                    <span class="font-mono text-[10px] text-[var(--muted)] shrink-0">${esc(p.pointName)}</span>
+                    ${ckt ? `<span class="px-1 py-0.2 rounded card font-mono text-[10px] ${cd?.supplyBucket === 'Inverter' ? 'text-emerald-400' : 'text-blue-400'} shrink-0">${esc(ckt.way)} ${cd?.token || ''}</span>` : ''}
                   </span>
                   <span class="font-mono tnum text-[var(--muted)] shrink-0">${mW}M · ${pc.totalWatts}W</span>
                 </label>
@@ -3378,35 +3913,96 @@
         <button id="mCancel" class="btn text-xs">Cancel</button>
         <button id="spApply" class="btn-primary text-xs">Apply Split</button>
       </div>
-    `);
+    `, 'max-w-3xl');
+
+    const modeSel = document.getElementById('spMode');
+    const newNameInp = document.getElementById('spNewName');
+    const hopLbl = document.getElementById('spHopLbl');
+    const hop2Wrap = document.getElementById('spHop2Wrap');
+    const condWrap = document.getElementById('spCondWrap');
+    const ncBox = document.getElementById('spNewCktBox');
+    const hintEl = document.getElementById('spSmartHint');
+    const spSup = document.getElementById('spSupply');
+    const spLbl = document.getElementById('spLabel');
 
     const upd = () => {
       let aM = 0, bM = 0;
+      const movedSet = new Set();
       document.querySelectorAll('.sp-chk').forEach(c => {
         const w = Number(c.dataset.mw) || 0;
-        if (c.checked) bM += w; else aM += w;
+        if (c.checked) { bM += w; movedSet.add(c.value); } else aM += w;
       });
-      document.getElementById('spPreview').textContent = `${boardName}: ${aM}M | New Board: ${bM}M`;
+      const newNm = newNameInp.value.trim() || `${boardName}_2`;
+      document.getElementById('spPreview').textContent = `${boardName}: ${aM}M | ${newNm}: ${bM}M`;
+
+      const m = modeSel.value;
+      ncBox.classList.toggle('hidden', m !== 'new-circuit');
+      hop2Wrap.classList.toggle('hidden', m !== 'chain-before');
+      condWrap.classList.toggle('hidden', m === 'new-circuit');
+      condWrap.classList.toggle('sm:col-span-2', m !== 'chain-before');
+
+      if (m === 'chain') hopLbl.textContent = `Cable Run ${boardName} → ${newNm} (m)`;
+      else if (m === 'chain-before') hopLbl.textContent = `Leg 1: ${originDb} → ${newNm} (m)`;
+      else hopLbl.textContent = `Cable Run ${originDb} → ${newNm} (m)`;
+
+      if (m === 'new-circuit') {
+        const tok = st.lists.supplyClasses[spSup.value]?.token || 'P';
+        document.getElementById('spNcPreview').textContent = `${originDb} → ${newNm} (${tok}) · ${spLbl.value.trim() || newNm}`;
+      }
+
+      // Smart orphan-circuit detection: check if moved points take ALL points of an existing circuit!
+      const movedCids = new Set(pts.filter(p => movedSet.has(p.pointName)).map(p => p.circuitId));
+      const exclusiveWays = [];
+      for (const cid of movedCids) {
+        const allActiveOnCkt = st.plan.filter(p => p.status !== 'Removed' && p.circuitId === cid);
+        if (allActiveOnCkt.length && allActiveOnCkt.every(p => movedSet.has(p.pointName))) {
+          const ck = st.circuits.find(x => x.id === cid);
+          if (ck) exclusiveWays.push(ck.way);
+        }
+      }
+      if (exclusiveWays.length) {
+        hintEl.classList.remove('hidden');
+        hintEl.innerHTML = m === 'new-circuit'
+          ? `⚠️ <strong>Heads up:</strong> <code>${esc(exclusiveWays.join(', '))}</code> currently feeds <em>only</em> the selected point(s). Creating <code>${esc(nextWay)}</code> will leave <code>${esc(exclusiveWays.join(', '))}</code> empty (0 pts) in ${esc(originDb)} — unless you want a brand-new breaker, switch to <strong>Direct from ${esc(originDb)}</strong> to move <code>${esc(exclusiveWays.join(', '))}</code> cleanly to ${esc(newNm)}!`
+          : `✓ <strong>Clean Circuit Move:</strong> <code>${esc(exclusiveWays.join(', '))}</code> only feeds the moved point(s) — in <strong>Direct from ${esc(originDb)}</strong> mode, <code>${esc(exclusiveWays.join(', '))}</code> will move directly to <code>${esc(originDb)} → ${esc(newNm)}</code> with zero unused hops!`;
+      } else {
+        hintEl.classList.add('hidden');
+      }
     };
+
     upd();
     document.querySelectorAll('.sp-chk').forEach(c => c.addEventListener('change', upd));
-    document.getElementById('spMode').addEventListener('change', e => {
-      document.getElementById('spNewCktBox').classList.toggle('hidden', e.target.value !== 'new-circuit');
-    });
+    modeSel.addEventListener('change', upd);
+    newNameInp.addEventListener('input', upd);
+    spSup.addEventListener('change', upd);
+    spLbl.addEventListener('input', upd);
     document.getElementById('mClose').onclick = document.getElementById('mCancel').onclick = closeModal;
     document.getElementById('spApply').onclick = async () => {
       const moved = Array.from(document.querySelectorAll('.sp-chk:checked')).map(x => x.value);
+      if (!moved.length) return showToast('Select at least one point to move', 'err');
+      const mode = modeSel.value;
+      const lbl = spLbl.value.trim();
+      if (mode === 'new-circuit' && lbl.includes(',')) return showToast('Remove commas from the circuit label', 'err');
       const hopVal = parseOptNum(document.getElementById('spHopM').value);
-      await mutate('split_board', {
+      const hop2Val = parseOptNum(document.getElementById('spHop2M').value);
+      const res = await mutate('split_board', {
         parentBoard: boardName,
-        newSuffix: document.getElementById('spNewName').value.trim(),
-        mode: document.getElementById('spMode').value,
-        hopM: hopVal === null ? 1.5 : Math.max(0, hopVal),
+        newSuffix: newNameInp.value.trim(),
+        mode,
+        hopM: hopVal === null ? 3.0 : Math.max(0, hopVal),
+        hop2M: hop2Val === null ? 2.0 : Math.max(0, hop2Val),
+        conduitGroupOverride: document.getElementById('spCondGrp').value.trim(),
         movePointNames: moved,
-        newCircuitSupplyClass: document.getElementById('spSupply').value,
-        newCircuitLabel: document.getElementById('spLabel').value.trim(),
+        newCircuitSupplyClass: spSup.value,
+        newCircuitLabel: lbl,
         newCircuitRouteGroup: document.getElementById('spGroup').value.trim(),
+        newCircuitPhase: document.getElementById('spPhase').value,
+        newCircuitWireOverride: parseOptNum(document.getElementById('spWire').value),
+        newCircuitProtOverride: document.getElementById('spProt').value,
+        newCircuitRatingOverride: parseOptNum(document.getElementById('spRat').value),
+        newCircuitRealisticOverride: parseOptNum(document.getElementById('spRealW').value),
       }, `Split ${boardName} successfully`);
+      if (res?.createdCircuit?.way) showToast(`✓ Split ${boardName} → ${res.newBoard.name} on new circuit ${res.createdCircuit.way}`, 'ok');
       closeModal();
     };
   }
@@ -3610,59 +4206,123 @@
     };
   }
 
-  function openNewCircuitModal(group) {
+  function openNewCircuitModal(group = {}) {
     const st = UI.data.state;
     const supplyClasses = Object.keys(st.lists.supplyClasses).filter(k => !k.includes('Feeder'));
-    const sbs = st.places.filter(p => p.status !== 'Removed' && p.kind === 'Switchboard');
+    const prots = ['', ...Object.keys(st.lists.switchgearRates)];
+    const sbs = st.places.filter(p => p.status !== 'Removed' && p.kind === 'Switchboard').sort((a, b) => a.name.localeCompare(b.name));
+    const existingGroups = [...new Set(st.circuits.filter(x => x.status !== 'Removed' && x.routeGroup).map(x => x.routeGroup))].sort();
+    const initDb = group.originDb || 'DB1';
+    const initEnd = (group.boards && group.boards[0]) || sbs[0]?.name || '';
+
     openModal(`
       <div class="px-4 py-3 border-b border-[var(--border)] flex items-center justify-between shrink-0">
-        <span class="font-bold text-sm">+ Create New Circuit on ${esc(group.originDb)}</span>
+        <div class="flex items-center gap-2">
+          <span class="font-bold text-sm">+ Create New Circuit</span>
+          <span id="ncWayBadge" class="px-2 py-0.5 rounded bg-blue-600/20 text-blue-400 font-mono text-xs font-bold">${esc(nextDbWayPreview(initDb))}</span>
+        </div>
         <button id="mClose" class="btn-ghost text-xs">✕</button>
       </div>
-      <div class="p-4 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-        <label class="space-y-1"><span class="text-[var(--muted)]">Origin DB</span>
-          <select id="ncDb" class="inp w-full font-mono">
-            ${['DB1', 'DB2', 'DB3', 'DB4'].map(d => `<option value="${d}" ${d === group.originDb ? 'selected' : ''}>${d}</option>`).join('')}
-          </select>
-        </label>
-        <label class="space-y-1"><span class="text-[var(--muted)]">Target / End Switchboard</span>
-          <select id="ncEnd" class="inp w-full font-mono">
-            ${sbs.map(b => `<option value="${escAttr(b.name)}">${esc(b.name)}</option>`).join('')}
-          </select>
-        </label>
-        <label class="space-y-1"><span class="text-[var(--muted)]">Supply Class</span>
-          <select id="ncSup" class="inp w-full">
-            ${supplyClasses.map(sc => `<option value="${escAttr(sc)}">${esc(sc)}</option>`).join('')}
-          </select>
-        </label>
-        <label class="space-y-1"><span class="text-[var(--muted)]">Trunk Length (m)</span>
-          <input id="ncLen" type="number" step="0.1" min="0" value="6.0" class="inp w-full font-mono" />
-        </label>
-        <label class="space-y-1"><span class="text-[var(--muted)]">Circuit Short Label (no commas)</span>
-          <input id="ncLbl" type="text" placeholder="e.g. KIT Dedicated Fridge" class="inp w-full" />
-        </label>
-        <label class="space-y-1"><span class="text-[var(--muted)]">Route / Conduit Group</span>
-          <input id="ncGrp" type="text" value="${escAttr(group.key)}" class="inp w-full" />
-        </label>
+      <div class="p-4 overflow-y-auto space-y-3 text-xs">
+        <datalist id="ncGrpList">${existingGroups.map(g => `<option value="${escAttr(g)}"></option>`).join('')}</datalist>
+        <div class="card2 rounded-lg px-3 py-2 font-mono text-[11px] flex flex-wrap items-center justify-between gap-2">
+          <span class="text-[var(--muted)]">Circuit Name ID (<code class="font-mono">Circuits!A</code>):</span>
+          <strong id="ncIdPrev" class="text-[var(--fg)]"></strong>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <label class="space-y-1"><span class="text-[var(--muted)] font-medium">Origin DB</span>
+            <select id="ncDb" class="inp w-full font-mono">
+              ${['DB1', 'DB2', 'DB3', 'DB4'].map(d => `<option value="${d}" ${d === initDb ? 'selected' : ''}>${d}</option>`).join('')}
+            </select>
+          </label>
+          <label class="space-y-1"><span class="text-[var(--muted)] font-medium">Target / End Switchboard</span>
+            <select id="ncEnd" class="inp w-full font-mono">
+              ${sbs.map(b => `<option value="${escAttr(b.name)}" ${b.name === initEnd ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}
+            </select>
+          </label>
+          <label class="space-y-1"><span class="text-[var(--muted)] font-medium">Cable Length from DB (m)</span>
+            <input id="ncLen" type="number" step="0.1" min="0" value="6.0" class="inp w-full font-mono" />
+          </label>
+
+          <label class="space-y-1"><span class="text-[var(--muted)] font-medium">Supply Class</span>
+            <select id="ncSup" class="inp w-full">
+              ${supplyClasses.map(sc => `<option value="${escAttr(sc)}">${esc(sc)}</option>`).join('')}
+            </select>
+          </label>
+          <label class="space-y-1"><span class="text-[var(--muted)] font-medium">Circuit Short Label (no commas)</span>
+            <input id="ncLbl" type="text" placeholder="e.g. KIT Dedicated Fridge" class="inp w-full" />
+          </label>
+          <label class="space-y-1"><span class="text-[var(--muted)] font-medium">Phase</span>
+            <select id="ncPhase" class="inp w-full font-mono">
+              ${['TBD', 'R', 'Y', 'B'].map(ph => `<option value="${ph}">${ph}</option>`).join('')}
+            </select>
+          </label>
+
+          <label class="space-y-1 sm:col-span-2"><span class="text-[var(--muted)] font-medium">Conduit / Route Group (pick existing pipe or type new name for a separate conduit)</span>
+            <input id="ncGrp" list="ncGrpList" type="text" value="${escAttr(group.key || '')}" placeholder="Leave blank for own dedicated conduit pipe" class="inp w-full font-mono" />
+          </label>
+          <label class="space-y-1"><span class="text-[var(--muted)] font-medium">Realistic Peak (W · opt.)</span>
+            <input id="ncRealW" type="number" step="50" min="0" placeholder="Auto" class="inp w-full font-mono" />
+          </label>
+
+          <label class="space-y-1"><span class="text-[var(--muted)]">Wire Override (mm²)</span>
+            <input id="ncWire" type="number" step="0.5" min="0" placeholder="Rule default" class="inp w-full font-mono" />
+          </label>
+          <label class="space-y-1"><span class="text-[var(--muted)]">Protection Override</span>
+            <select id="ncProt" class="inp w-full">
+              ${prots.map(p => `<option value="${escAttr(p)}">${p || '(Rule Default)'}</option>`).join('')}
+            </select>
+          </label>
+          <label class="space-y-1"><span class="text-[var(--muted)]">Breaker Rating (A)</span>
+            <input id="ncRat" type="number" min="0" placeholder="Rule default" class="inp w-full font-mono" />
+          </label>
+          <label class="space-y-1 sm:col-span-3"><span class="text-[var(--muted)]">Notes (optional)</span>
+            <input id="ncNotes" type="text" placeholder="e.g. Direct dedicated conduit to fridge socket" class="inp w-full" />
+          </label>
+        </div>
       </div>
       <div class="px-4 py-3 border-t border-[var(--border)] flex justify-end gap-2 shrink-0">
         <button id="mCancel" class="btn text-xs">Cancel</button>
         <button id="ncAdd" class="btn-primary text-xs">Create Circuit</button>
       </div>
-    `);
+    `, 'max-w-3xl');
+
+    const dbSel = document.getElementById('ncDb');
+    const endSel = document.getElementById('ncEnd');
+    const supSel = document.getElementById('ncSup');
+    const lblInp = document.getElementById('ncLbl');
+    const updNcPrev = () => {
+      const db = dbSel.value;
+      const tok = st.lists.supplyClasses[supSel.value]?.token || 'P';
+      document.getElementById('ncWayBadge').textContent = `Assigns ${nextDbWayPreview(db)}`;
+      document.getElementById('ncIdPrev').textContent = `${db} → ${endSel.value} (${tok}) · ${lblInp.value.trim() || '…'}`;
+    };
+    updNcPrev();
+    [dbSel, endSel, supSel, lblInp].forEach(el => el.addEventListener('input', updNcPrev));
+    [dbSel, endSel, supSel].forEach(el => el.addEventListener('change', updNcPrev));
+
     document.getElementById('mClose').onclick = document.getElementById('mCancel').onclick = closeModal;
     document.getElementById('ncAdd').onclick = async () => {
-      const lbl = document.getElementById('ncLbl').value.trim();
+      const lbl = lblInp.value.trim();
       if (!lbl) return showToast('Enter a circuit label', 'err');
+      if (lbl.includes(',')) return showToast('Commas are forbidden in Circuit Name IDs — use "&" or "/"', 'err');
       const lenVal = parseOptNum(document.getElementById('ncLen').value);
-      await mutate('create_circuit', {
-        originDb: document.getElementById('ncDb').value,
-        endBoard: document.getElementById('ncEnd').value,
-        supplyClass: document.getElementById('ncSup').value,
+      const res = await mutate('create_circuit', {
+        originDb: dbSel.value,
+        endBoard: endSel.value,
+        supplyClass: supSel.value,
         label: lbl,
+        phase: document.getElementById('ncPhase').value,
         routeGroup: document.getElementById('ncGrp').value.trim(),
         estTrunkM: lenVal === null ? 5.0 : Math.max(0, lenVal),
+        wireOverride: parseOptNum(document.getElementById('ncWire').value),
+        protOverride: document.getElementById('ncProt').value,
+        ratingOverride: parseOptNum(document.getElementById('ncRat').value),
+        realisticOverride: parseOptNum(document.getElementById('ncRealW').value),
+        notes: document.getElementById('ncNotes').value.trim(),
       }, `Created new circuit`);
+      if (res?.way) showToast(`✓ Created ${res.way} (${res.id})`, 'ok');
       closeModal();
     };
   }
@@ -3801,6 +4461,7 @@
     if (!UI.data) return;
     renderTopBar();
     if (UI.tab === 'routes') renderRoutesWorkbench();
+    else if (UI.tab === 'circuits') renderCircuitsWorkbench();
     else if (UI.tab === 'plates') renderPlatesWorkbench();
     else if (UI.tab === 'phases') renderPhasesWorkbench();
     else if (UI.tab === 'boq') renderBoqDiffWorkbench();
