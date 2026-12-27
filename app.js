@@ -603,6 +603,43 @@
     // Track which direct unswitched remote boxes have already been attached to a switchboard
     const attachedDirectRemBoxes = new Set();
 
+    // Identify switchboards on this route that are fed purely via Controls!J from another
+    // switchboard on the SAME route (no Trunk_Hops edge, not a circuit endBoard):
+    //   1) Control-only boards (0 Plan points on this route, e.g. DLN_Main on DB2-12, PAN_Staircase on DB1-04)
+    //      → suppress duplicate top-level board card; keep only the amber Controls!J branch card.
+    //   2) Sub-fed switchboards (non-2-way / Moved Switch feed + own Plan points, e.g. DLR_CabinetSpots on DB1-01)
+    //      → suppress duplicate top-level board card & render ONE unified full Switchboard card
+    //        attached directly to the amber Controls!J connector from its parent board.
+    const routeControls = st.controls.filter(ct => ct.status !== 'Removed' && cids.has(der.ctrlCalc[ct.name]?.effectiveCircuit));
+    const hopTargets = new Set(Array.from(hopEdges.values()).map(e => e.to));
+    const endBoardsInGroup = new Set(group.circuits.map(c => c.endBoard).filter(Boolean));
+    const subordinatedCtrlOnlyBoards = new Set();
+    const subFedBoardByCtrl = new Map(); // hostBoard -> { parentSb, ctrls: [...] }
+
+    for (const bn of sbNames) {
+      if (hopTargets.has(bn) || endBoardsInGroup.has(bn)) continue;
+      const incomingCtrls = routeControls.filter(ct => {
+        if (ct.hostBoard !== bn) return false;
+        const src = der.ctrlCalc[ct.name]?.sourceBoard;
+        return src && src !== bn && seen.has(src);
+      });
+      if (!incomingCtrls.length) continue;
+      const routePtsOnBn = st.plan.filter(p => p.status !== 'Removed' && p.board === bn && cids.has(p.circuitId));
+      if (routePtsOnBn.length === 0) {
+        subordinatedCtrlOnlyBoards.add(bn);
+      } else {
+        const subFeedCtrls = incomingCtrls.filter(ct => !/2-?way/i.test(ct.action || ''));
+        if (subFeedCtrls.length) {
+          const parentSb = der.ctrlCalc[subFeedCtrls[0].name]?.sourceBoard;
+          subFedBoardByCtrl.set(bn, { parentSb, ctrls: incomingCtrls });
+        }
+      }
+    }
+
+    const topLevelSbNames = sbNames.filter(bn => !subordinatedCtrlOnlyBoards.has(bn) && !subFedBoardByCtrl.has(bn));
+    const topLevelSbSet = new Set(topLevelSbNames);
+    const renderedSbs = new Set();
+
     const renderRemoteBoxNode = (rbox, rpts, feedByPt, sbArea) => {
       const rpd = der.placesDerived[rbox];
       const rBadge = seriesShortBadge(rpd?.activeSeries);
@@ -790,14 +827,20 @@
       return html;
     };
 
-    const boardCardsHtml = sbNames.map((bn, idx) => {
+    const renderSwitchboardBlock = (bn, opts = {}) => {
+      if (renderedSbs.has(bn)) return '';
+      renderedSbs.add(bn);
+
+      const { isSubFed = false, fedByCtrls = [], isLastTopLevel = false } = opts;
       const pl = st.places.find(p => p.name === bn);
       const pd = der.placesDerived[bn];
       const sbArea = pl?.area || '';
       const incoming = Array.from(hopEdges.values()).find(e => e.to === bn);
-      const hopLenM = incoming ? incoming.lenM : round2((group.circuits.find(c => c.endBoard === bn)?.estTrunkMm || 5000) / 1000);
-      const hopFrom = incoming ? incoming.from : group.originDb;
+      const endCkt = group.circuits.find(c => c.endBoard === bn && c.estTrunkMm > 0);
       const isHopVerified = !!incoming;
+      const hasEstLen = !isHopVerified && !!endCkt;
+      const hopLenVal = isHopVerified ? incoming.lenM : (hasEstLen ? round2(endCkt.estTrunkMm / 1000) : '');
+      const hopFrom = incoming ? incoming.from : group.originDb;
 
       // Separate points on this SB belonging to THIS route vs OTHER routes
       const allSbPoints = st.plan.filter(p => p.status !== 'Removed' && p.board === bn);
@@ -836,7 +879,7 @@
             const c = st.circuits.find(x => x.id === up.circuitId);
             return c && c.endBoard === bn;
           });
-          if (feedsIntoHere || endBoardHere || idx === sbNames.length - 1) {
+          if (feedsIntoHere || endBoardHere || isLastTopLevel) {
             sbRemBoxes.set(rbox, [...rpts]);
             attachedDirectRemBoxes.add(rbox);
             addedAny = true;
@@ -844,7 +887,7 @@
         }
       }
 
-      const sbControls = st.controls.filter(ct => ct.status !== 'Removed' && der.ctrlCalc[ct.name]?.sourceBoard === bn && cids.has(der.ctrlCalc[ct.name]?.effectiveCircuit));
+      const sbControls = routeControls.filter(ct => der.ctrlCalc[ct.name]?.sourceBoard === bn);
       const sbWays = (pd?.circuits || []).map(cid => st.circuits.find(c => c.id === cid)).filter(Boolean);
 
       const usedPct = pd.recPlateM ? Math.min(100, Math.round((pd.usedM / pd.recPlateM) * 100)) : 0;
@@ -883,28 +926,83 @@
       };
 
       const hopEditWay = (sbWays.find(c => cids.has(c.id)) || sbWays[0])?.way || '';
-      return `
-        <div class="flex items-start gap-2 shrink-0">
-          <!-- Incoming Trunk Cable Run Connector -->
-          <div class="shrink-0 flex flex-col items-center pt-5 px-0.5">
-            <div class="text-[10px] font-mono text-[var(--muted)] mb-0.5 max-w-[92px] truncate" title="Cable runs from ${escAttr(hopFrom)} to ${escAttr(bn)}">${esc(hopFrom)} →</div>
-            <div class="flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border ${isHopVerified ? 'border-blue-500/80 bg-[var(--surface)]' : 'border-dashed border-[var(--border)] bg-[var(--surface)]'}">
-              <input type="number" step="0.1" min="0" value="${hopLenM}" data-hop-from="${escAttr(hopFrom)}" data-hop-to="${escAttr(bn)}"
-                class="trunk-hop-inp w-11 font-mono tnum text-center bg-transparent font-semibold text-xs outline-none" title="${isHopVerified ? `Verified cable run ${hopFrom} → ${bn} (m) · saved in Trunk_Hops` : `Estimated cable run ${hopFrom} → ${bn} (m) · edit to verify`}" />
+      const primaryFeedCtrl = isSubFed ? fedByCtrls[0] : null;
+      const incomingConnectorHtml = isSubFed && primaryFeedCtrl ? `
+          <!-- Incoming Sub-Feed Control Connector (Controls!J) -->
+          <div class="shrink-0 flex flex-col items-center pt-5 px-0.5" title="Sub-fed from ${escAttr(der.ctrlCalc[primaryFeedCtrl.name]?.sourceBoard || '')} via ${escAttr(primaryFeedCtrl.name)} (${round2((primaryFeedCtrl.linkDistMm || 0) / 1000)}m · Controls!J)">
+            <div class="text-[10px] font-mono text-amber-500/90 mb-0.5 max-w-[96px] truncate">${esc(shortPlaceLabel(der.ctrlCalc[primaryFeedCtrl.name]?.sourceBoard || '', sbArea))} →</div>
+            <div class="flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border border-amber-500/60 bg-amber-500/5">
+              <input type="number" step="0.1" min="0" value="${round2((primaryFeedCtrl.linkDistMm || 0) / 1000)}" data-ctrl-dist="${escAttr(primaryFeedCtrl.name)}"
+                class="ctrl-dist-inp w-11 font-mono tnum text-center bg-transparent font-semibold text-xs outline-none" title="Sub-feed link distance saved in Controls!J (${escAttr(primaryFeedCtrl.name)})" />
               <span class="text-[10px] font-mono text-[var(--muted)]">m</span>
             </div>
             <div class="flex items-center w-20 my-1">
-              <div class="h-0.5 flex-1 ${isHopVerified ? 'bg-blue-500' : 'border-t border-dashed border-blue-400/70'}"></div>
-              <div class="text-blue-500 text-[10px] leading-none">▶</div>
+              <div class="flex-1 border-t-2 border-dashed border-amber-500/70"></div>
+              <div class="text-amber-500 text-[10px] leading-none">▸</div>
+            </div>
+            <span class="text-[9px] font-mono text-amber-500/90">Controls!J</span>
+          </div>
+      ` : `
+          <!-- Incoming Trunk Cable Run Connector -->
+          <div class="shrink-0 flex flex-col items-center pt-5 px-0.5">
+            <div class="text-[10px] font-mono text-[var(--muted)] mb-0.5 max-w-[92px] truncate" title="Cable runs from ${escAttr(hopFrom)} to ${escAttr(bn)}">${esc(hopFrom)} →</div>
+            <div class="flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border ${isHopVerified ? 'border-blue-500/80 bg-[var(--surface)]' : hasEstLen ? 'border-dashed border-[var(--border)] bg-[var(--surface)]' : 'border-dashed border-amber-500/50 bg-amber-500/5'}">
+              <input type="number" step="0.1" min="0" value="${hopLenVal}" placeholder="?" data-hop-from="${escAttr(hopFrom)}" data-hop-to="${escAttr(bn)}"
+                class="trunk-hop-inp w-11 font-mono tnum text-center bg-transparent font-semibold text-xs outline-none" title="${isHopVerified ? `Verified cable run ${hopFrom} → ${bn} (m) · saved in Trunk_Hops` : hasEstLen ? `Estimated circuit length ${hopFrom} → ${bn} from Circuits!L (m) · edit to verify in Trunk_Hops` : `No Trunk_Hops segment set for ${bn} yet (provisional multi-board circuit) — enter meters to verify in Trunk_Hops`}" />
+              <span class="text-[10px] font-mono text-[var(--muted)]">m</span>
+            </div>
+            <div class="flex items-center w-20 my-1">
+              <div class="h-0.5 flex-1 ${isHopVerified ? 'bg-blue-500' : hasEstLen ? 'border-t border-dashed border-blue-400/70' : 'border-t border-dashed border-amber-500/60'}"></div>
+              <div class="${isHopVerified || hasEstLen ? 'text-blue-500' : 'text-amber-500'} text-[10px] leading-none">▶</div>
             </div>
             <div class="flex items-center gap-1 text-[9px] font-mono text-[var(--muted)]">
-              <span title="${isHopVerified ? 'Verified segment length saved in Trunk_Hops' : 'Estimated circuit length from Circuits!L'}">${isHopVerified ? 'Cable run' : 'Est. run'}</span>
+              <span title="${isHopVerified ? 'Verified segment length saved in Trunk_Hops' : hasEstLen ? 'Estimated circuit length from Circuits!L' : 'Provisional multi-board circuit — add Trunk_Hops length to verify'}">${isHopVerified ? 'Cable run' : hasEstLen ? 'Est. run' : 'Unset hop'}</span>
               ${hopEditWay ? `<button type="button" data-edit-ckt="${escAttr(hopEditWay)}" class="open-editckt-btn text-blue-400 hover:underline cursor-pointer" title="Edit cable path order, upstream board, or conduit pipe for ${escAttr(hopEditWay)}">✎</button>` : ''}
             </div>
           </div>
+      `;
+
+      // Render downstream Controls branches (either full sub-fed Switchboard card or amber control stub)
+      const renderedSubFedHere = new Set();
+      const controlsBranchHtml = sbControls.map(ct => {
+        const subEntry = subFedBoardByCtrl.get(ct.hostBoard);
+        if (subEntry && subEntry.parentSb === bn) {
+          if (renderedSubFedHere.has(ct.hostBoard)) return '';
+          renderedSubFedHere.add(ct.hostBoard);
+          return renderSwitchboardBlock(ct.hostBoard, { isSubFed: true, fedByCtrls: subEntry.ctrls });
+        }
+        const isOnSameRoute = topLevelSbSet.has(ct.hostBoard);
+        return `
+                <div class="flex items-start gap-1.5">
+                  <div class="shrink-0 flex flex-col items-center pt-3">
+                    <div class="flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border border-amber-500/40 bg-[var(--surface)]">
+                      <input type="number" step="0.1" min="0" value="${round2((ct.linkDistMm || 0) / 1000)}" data-ctrl-dist="${escAttr(ct.name)}"
+                        class="ctrl-dist-inp w-10 font-mono tnum text-center bg-transparent font-semibold text-[11px] outline-none" />
+                      <span class="text-[10px] font-mono text-[var(--muted)]">m</span>
+                    </div>
+                    <div class="flex items-center w-14 my-0.5">
+                      <div class="flex-1 border-t-2 border-dashed border-amber-500/60"></div>
+                      <div class="text-amber-500 text-[10px] leading-none">▸</div>
+                    </div>
+                    <span class="text-[9px] font-mono text-[var(--muted)]">Controls!J</span>
+                  </div>
+                  <button data-edit-ctrl="${escAttr(ct.name)}" class="open-editctrl-btn w-56 text-left rounded-xl border border-dashed border-amber-500/40 bg-amber-500/5 hover:border-amber-500 p-2 space-y-0.5 cursor-pointer transition">
+                    <div class="flex items-center justify-between gap-1">
+                      <span class="font-mono font-semibold text-xs truncate">${esc(ct.hostBoard)}</span>
+                      ${isOnSameRoute ? `<span class="text-[9px] font-mono text-amber-500/90 shrink-0" title="2-way / control link to sibling board on this route">⇄ link</span>` : ''}
+                    </div>
+                    <div class="text-[11px] text-[var(--muted)] truncate">${esc(ct.action)} → ${esc(ct.controlsPoint)}</div>
+                  </button>
+                </div>
+        `;
+      }).join('');
+
+      return `
+        <div class="flex items-start gap-2 shrink-0">
+          ${incomingConnectorHtml}
 
           <!-- Switchboard Card -->
-          <div class="w-72 rounded-xl border border-[var(--border)] bg-[var(--bg)] overflow-hidden shadow-sm">
+          <div class="w-72 rounded-xl border ${isSubFed ? 'border-amber-500/50' : 'border-[var(--border)]'} bg-[var(--bg)] overflow-hidden shadow-sm">
             <!-- Micro Plate Capacity Bar -->
             <div class="h-1 w-full bg-[var(--surface2)]">
               <div class="h-full ${barCol}" style="width:${usedPct}%"></div>
@@ -936,10 +1034,25 @@
                     : (inRoute ? 'border-blue-500/50 text-blue-400 bg-blue-500/10' : 'border-[var(--border)] text-blue-400/60');
                   return `<span class="px-1.5 py-0.2 rounded border text-[10px] font-mono ${col}">${c.way} ${cd.token}</span>`;
                 }).join('')}
+                ${isSubFed ? `<span class="px-1.5 py-0.2 rounded border border-amber-500/40 bg-amber-500/10 text-amber-500 text-[10px] font-mono" title="Fed via Controls!J sub-feed from parent board">Sub-feed</span>` : ''}
                 ${pd.invMainsWarn ? `<span class="text-[10px] text-amber-400 font-medium" title="Keep Inverter and Mains Neutrals separate">⚠️ Inv+M</span>` : ''}
                 ${pd.mixedPhasesWarn ? `<span class="text-[10px] text-amber-400 font-medium" title="Mixed 415V phases in box">⚠️ 415V</span>` : ''}
                 ${pd.arteor9MWarn ? `<span class="text-[10px] text-amber-400 font-medium" title="Arteor has no 9M plate">⚠️ 9M</span>` : ''}
               </div>
+
+              ${fedByCtrls.length ? `
+                <div class="pt-1 border-t border-dashed border-amber-500/30 space-y-0.5">
+                  ${fedByCtrls.map(ct => `
+                    <button data-edit-ctrl="${escAttr(ct.name)}" class="open-editctrl-btn w-full flex items-center justify-between gap-1.5 py-0.5 px-1 rounded bg-amber-500/5 hover:bg-amber-500/10 text-left cursor-pointer transition" title="Edit control ${escAttr(ct.name)} (${round2((ct.linkDistMm || 0) / 1000)}m · Controls!J)">
+                      <span class="flex items-center gap-1.5 min-w-0">
+                        <span class="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"></span>
+                        <span class="text-[11px] font-medium truncate">${esc(ct.action)} → ${esc(ct.controlsPoint)}</span>
+                      </span>
+                      <span class="font-mono text-[10px] text-amber-500 shrink-0">Ctrl</span>
+                    </button>
+                  `).join('')}
+                </div>
+              ` : ''}
 
               <div class="pt-1.5 border-t border-[var(--border)]/70 space-y-0.5">
                 ${localPoints.length === 0
@@ -962,31 +1075,20 @@
           ${(sbRemBoxes.size > 0 || sbControls.length > 0) ? `
             <div class="flex flex-col gap-2">
               ${renderRemoteForest(sbRemBoxes, bn, sbArea)}
-              ${sbControls.map(ct => `
-                <div class="flex items-start gap-1.5">
-                  <div class="shrink-0 flex flex-col items-center pt-3">
-                    <div class="flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border border-amber-500/40 bg-[var(--surface)]">
-                      <input type="number" step="0.1" min="0" value="${round2((ct.linkDistMm || 0) / 1000)}" data-ctrl-dist="${escAttr(ct.name)}"
-                        class="ctrl-dist-inp w-10 font-mono tnum text-center bg-transparent font-semibold text-[11px] outline-none" />
-                      <span class="text-[10px] font-mono text-[var(--muted)]">m</span>
-                    </div>
-                    <div class="flex items-center w-14 my-0.5">
-                      <div class="flex-1 border-t-2 border-dashed border-amber-500/60"></div>
-                      <div class="text-amber-500 text-[10px] leading-none">▸</div>
-                    </div>
-                    <span class="text-[9px] font-mono text-[var(--muted)]">Controls!J</span>
-                  </div>
-                  <button data-edit-ctrl="${escAttr(ct.name)}" class="open-editctrl-btn w-56 text-left rounded-xl border border-dashed border-amber-500/40 bg-amber-500/5 hover:border-amber-500 p-2 space-y-0.5 cursor-pointer transition">
-                    <div class="font-mono font-semibold text-xs truncate">${esc(ct.hostBoard)}</div>
-                    <div class="text-[11px] text-[var(--muted)] truncate">${esc(ct.action)} → ${esc(ct.controlsPoint)}</div>
-                  </button>
-                </div>
-              `).join('')}
+              ${controlsBranchHtml}
             </div>
           ` : ''}
         </div>
       `;
-    }).join('');
+    };
+
+    let boardCardsHtml = topLevelSbNames.map((bn, idx) =>
+      renderSwitchboardBlock(bn, { isLastTopLevel: idx === topLevelSbNames.length - 1 })
+    ).join('');
+    // Cycle-safety fallback: if a sub-fed board was not rendered via its parent, render it at top-level
+    for (const bn of subFedBoardByCtrl.keys()) {
+      if (!renderedSbs.has(bn)) boardCardsHtml += renderSwitchboardBlock(bn);
+    }
 
     // Fallback: if a route had NO switchboards (rare, only unswitched remote boxes)
     const orphanMap = new Map(
