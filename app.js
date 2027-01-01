@@ -2487,6 +2487,50 @@
             </div>
           </div>
         </div>
+        ${(b.dbPanels || []).length ? `
+          <div class="card rounded-xl overflow-hidden">
+            <div class="px-3 py-2 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
+              <span class="font-semibold text-xs">DB Enclosures &amp; Outgoing DX³ Switchgear Capacity (v7.4.5 · mirrors <code class="font-mono">Reports 5A/5B</code>)</span>
+              <span class="font-mono tnum text-[11px] text-[var(--muted)]">10A/16A C-Curve MCBs · 10A/16A/20A/32A RCBOs · ${b.switchgearDinMods} outgoing DIN · ${fmtRs(b.switchgearCost)}</span>
+            </div>
+            <div class="overflow-x-auto">
+              <table class="w-full text-left border-collapse text-xs font-mono tnum">
+                <thead class="card2 text-[var(--muted)] text-[10px]">
+                  <tr>
+                    <th class="py-1.5 px-2.5">Panel</th>
+                    <th class="py-1.5 px-2">Assigned Enclosure</th>
+                    <th class="py-1.5 px-1.5 text-right">10A C</th>
+                    <th class="py-1.5 px-1.5 text-right">16A C</th>
+                    <th class="py-1.5 px-1.5 text-right">10A RCBO</th>
+                    <th class="py-1.5 px-1.5 text-right">16A RCBO</th>
+                    <th class="py-1.5 px-1.5 text-right">20/32A RCBO</th>
+                    <th class="py-1.5 px-1.5 text-right">4P</th>
+                    <th class="py-1.5 px-1.5 text-right">Out DIN</th>
+                    <th class="py-1.5 px-2">Enclosure Fit</th>
+                    <th class="py-1.5 px-2.5 text-right">Breaker ₹</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-[var(--border)]/70">
+                  ${(b.dbPanels || []).map(p => `
+                    <tr class="${p.overflow ? 'bg-red-500/10' : ''}">
+                      <td class="py-1.5 px-2.5 font-bold">${esc(p.db)}</td>
+                      <td class="py-1.5 px-2 font-sans text-[var(--muted)] whitespace-nowrap">${esc(p.enclosure)}</td>
+                      <td class="py-1.5 px-1.5 text-right">${p.mcb10}</td>
+                      <td class="py-1.5 px-1.5 text-right">${p.mcb16}</td>
+                      <td class="py-1.5 px-1.5 text-right ${p.rcbo10 ? 'text-cyan-400 font-semibold' : ''}">${p.rcbo10}</td>
+                      <td class="py-1.5 px-1.5 text-right">${p.rcbo16}</td>
+                      <td class="py-1.5 px-1.5 text-right">${p.rcbo20 + p.rcbo32}</td>
+                      <td class="py-1.5 px-1.5 text-right">${p.feeder4p}</td>
+                      <td class="py-1.5 px-1.5 text-right font-semibold">${p.outDin}M</td>
+                      <td class="py-1.5 px-2 whitespace-nowrap"><span class="px-1.5 py-0.5 rounded text-[10px] ${p.overflow ? 'bg-red-500/20 text-red-400 font-bold' : 'bg-emerald-500/15 text-emerald-400'}">${esc(p.fitText)}</span></td>
+                      <td class="py-1.5 px-2.5 text-right font-semibold">${fmtRs(p.breakerCost)}</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ` : ''}
         ${(b.customSkuBreakdown || []).length ? `
           <div class="card rounded-xl overflow-hidden">
             <div class="px-3 py-2 border-b border-[var(--border)] flex items-center justify-between gap-2">

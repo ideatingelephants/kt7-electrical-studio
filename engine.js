@@ -640,6 +640,43 @@
     const wireMetersBySize = { '1': 0, '1.5': 0, '2.5': 0, '4': 0, '6': 0, '10': 0 };
     let switchgearCost = 0, totalDinMods = 0;
 
+    const catSkus = legrandCatalog.skus || {};
+    const lookupDx3Price = (prot, rating, fallbackPrice) => {
+      let key = null;
+      if (prot.startsWith('MCB 1P')) {
+        key = rating <= 10
+          ? (catSkus['Legrand DX3|10A 1P MCB (C)'] ? 'Legrand DX3|10A 1P MCB (C)' : 'Legrand DX3|10A 1P MCB (B)')
+          : (catSkus['Legrand DX3|16A 1P MCB (C)'] ? 'Legrand DX3|16A 1P MCB (C)' : 'Legrand DX3|16A 1P MCB (B)');
+      } else if (prot.startsWith('RCBO')) {
+        if (rating <= 10) key = catSkus['Legrand DX3|10A RCBO 1P+N (30mA)'] ? 'Legrand DX3|10A RCBO 1P+N (30mA)' : 'Legrand DX3|16A RCBO 1P+N (30mA)';
+        else if (rating === 16) key = 'Legrand DX3|16A RCBO 1P+N (30mA)';
+        else if (rating === 20) key = 'Legrand DX3|20A RCBO 1P+N (30mA)';
+        else key = 'Legrand DX3|32A RCBO 1P+N (30mA)';
+      } else if (prot.startsWith('MCB 2P') || prot.startsWith('MCB 4P')) {
+        key = 'Legrand DX3|2P/4P Feeder/AC MCB';
+      }
+      const entry = key ? catSkus[key] : null;
+      return (entry && entry.netPrice > 0) ? entry.netPrice : fallbackPrice;
+    };
+
+    const DB_SPECS = [
+      { db: 'MP',  enclosure: '8W TPN (Placeholder)', outCap: 24, incomerDin: 12, split: false },
+      { db: 'INV', enclosure: '8W TPN (8+24M)',       outCap: 24, incomerDin: 12, split: false },
+      { db: 'DB1', enclosure: 'Split 12W Mains + 8W Inv', mainsCap: 36, invCap: 24, outCap: 60, incomerDin: 8, split: true },
+      { db: 'DB2', enclosure: '12W TPN (8+36M)',      outCap: 36, incomerDin: 8,  split: false },
+      { db: 'DB3', enclosure: '8W TPN (8+24M)',       outCap: 24, incomerDin: 8,  split: false },
+      { db: 'DB4', enclosure: '12W TPN (8+36M)',      outCap: 36, incomerDin: 8,  split: false },
+    ];
+    const dbPanelMap = {};
+    for (const sp of DB_SPECS) {
+      dbPanelMap[sp.db] = {
+        ...sp,
+        circuits: 0, mainsDin: 0, invDin: 0, outDin: 0, totalDin: sp.incomerDin,
+        mcb10: 0, mcb16: 0, rcbo10: 0, rcbo16: 0, rcbo20: 0, rcbo32: 0, feeder4p: 0,
+        breakerCost: 0,
+      };
+    }
+
     for (const ckt of state.circuits) {
       const cid = ckt.id;
       const isActive = ckt.status !== 'Removed' && ckt.status !== 'Planned';
@@ -647,10 +684,11 @@
       const activeWire = Number((ckt.wireOverride !== null && ckt.wireOverride !== undefined) ? ckt.wireOverride : (sc.defaultWire ?? 1.5));
       const wr = wireRates[_szKey(activeWire)] || {};
       const activeEarth = Number((ckt.earthOverride !== null && ckt.earthOverride !== undefined) ? ckt.earthOverride : (wr.defaultEarth ?? sc.defaultEarth ?? 1.5));
-      const activeProt = ckt.protOverride || sc.defaultProt || 'MCB 1P (B)';
+      const activeProt = ckt.protOverride || sc.defaultProt || 'MCB 1P (C)';
       const activeRating = Math.trunc((ckt.ratingOverride !== null && ckt.ratingOverride !== undefined) ? ckt.ratingOverride : (sc.defaultRating ?? 10));
       const swInfo = swRates[activeProt] || { dinMods: 1, unitPrice: 222 };
       const dinMods = ckt.status === 'Removed' ? 0 : swInfo.dinMods;
+      const breakerPrice = lookupDx3Price(activeProt, activeRating, swInfo.unitPrice ?? 222);
 
       const cPts = (ptsByCircuit[cid] || []).filter(p => p.status !== 'Removed' && p.status !== 'Planned');
       const cCtrls = (ctrlsByCircuit[cid] || []).filter(x => x.status !== 'Removed' && x.status !== 'Planned');
@@ -686,7 +724,28 @@
           trunkCost = trunkLnM * (wireRates[_szKey(activeWire)]?.ratePerM || 0) + trunkPeM * (wireRates[_szKey(activeEarth)]?.ratePerM || 0);
         }
         totalDinMods += dinMods;
-        switchgearCost += (swInfo.unitPrice ?? 222);
+        switchgearCost += breakerPrice;
+
+        const dp = dbPanelMap[ckt.originDb];
+        if (dp) {
+          dp.circuits += 1;
+          dp.outDin += dinMods;
+          dp.totalDin = dp.outDin + dp.incomerDin;
+          if (String(ckt.supplyClass || '').includes('Inverter')) dp.invDin += dinMods;
+          else dp.mainsDin += dinMods;
+          if (activeProt.startsWith('MCB 1P')) {
+            if (activeRating <= 10) dp.mcb10 += 1;
+            else dp.mcb16 += 1;
+          } else if (activeProt.startsWith('RCBO')) {
+            if (activeRating <= 10) dp.rcbo10 += 1;
+            else if (activeRating === 16) dp.rcbo16 += 1;
+            else if (activeRating === 20) dp.rcbo20 += 1;
+            else dp.rcbo32 += 1;
+          } else if (activeProt.startsWith('MCB 2P') || activeProt.startsWith('MCB 4P')) {
+            dp.feeder4p += 1;
+          }
+          dp.breakerCost += breakerPrice;
+        }
       }
 
       const boardsSet = [];
@@ -1169,11 +1228,26 @@
     const customSkuBreakdown = Object.values(customSkuMap)
       .sort((a, b) => b.totalNet - a.totalNet)
       .map(v => ({ ...v, totalNet: Math.round(v.totalNet) }));
+
+    const dbPanels = DB_SPECS.map(sp => {
+      const p = dbPanelMap[sp.db];
+      const overflow = p.split ? (p.mainsDin > p.mainsCap || p.invDin > p.invCap) : (p.outDin > p.outCap);
+      const fitText = p.split
+        ? (overflow
+          ? `🔴 OVERFLOW (Mains ${p.mainsDin}/${p.mainsCap}M · Inv ${p.invDin}/${p.invCap}M)`
+          : `✓ Mains ${p.mainsDin}/${p.mainsCap}M · Inv ${p.invDin}/${p.invCap}M`)
+        : (overflow
+          ? `🔴 ${p.outDin}/${p.outCap}M OVERFLOW`
+          : `✓ ${p.outDin}/${p.outCap}M (${p.outCap - p.outDin}M spare)`);
+      return { ...p, breakerCost: Math.round(p.breakerCost), overflow, fitText };
+    });
+
     const boq = {
       wire: wireBoq,
       wireCost: Math.round(wireCostTotal),
       switchgearDinMods: totalDinMods,
       switchgearCost: Math.round(switchgearCost),
+      dbPanels,
       mechanismsCount,
       mechanismsCost: Math.round(mechanismsCost),
       customSkuCount,
@@ -1192,6 +1266,11 @@
     };
 
     const allAlerts = [...skuAlerts];
+    for (const dp of dbPanels) {
+      if (dp.overflow) {
+        allAlerts.push({ level: 'error', tab: 'Circuits', target: dp.db, msg: `🔴 ${dp.db} enclosure overflow: ${dp.fitText}` });
+      }
+    }
     for (const [cid, cd] of Object.entries(circuitsDerived)) {
       for (const a of cd.alerts) allAlerts.push({ ...a, tab: 'Circuits', target: cid });
     }
